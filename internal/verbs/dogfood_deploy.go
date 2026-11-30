@@ -30,6 +30,10 @@ func DogfoodDeploy(ctx context.Context, client *argus.Client, taskID string, opt
 	})
 }
 
+// composeScratchPrefix names composeDogfood's temporary branches. The push
+// guard does not count them as sharing a commit.
+const composeScratchPrefix = "iris-deploy-"
+
 // composeDogfood uses a temporary branch so failed composition cannot move the
 // dogfood tip. The caller holds the source lock until cleanup completes.
 func composeDogfood(ctx context.Context, repo, base, ref string) (string, func(), error) {
@@ -40,7 +44,7 @@ func composeDogfood(ctx context.Context, repo, base, ref string) (string, func()
 	if entry == "" {
 		return "", nil, fmt.Errorf("compose requires an attached host branch")
 	}
-	scratch := fmt.Sprintf("iris-deploy-%d", time.Now().UnixNano())
+	scratch := fmt.Sprintf("%s%d", composeScratchPrefix, time.Now().UnixNano())
 	if out, err := runDeploymentGit(ctx, repo, "checkout", "-b", scratch, base); err != nil {
 		return "", nil, fmt.Errorf("compose checkout: %w; %s", err, out)
 	}
@@ -52,7 +56,9 @@ func composeDogfood(ctx context.Context, repo, base, ref string) (string, func()
 		}
 		_, _ = runDeploymentGit(ctx, repo, "branch", "-D", scratch)
 	}
-	if out, err := runDeploymentGit(ctx, repo, "merge", "--no-ff", "--no-edit", ref); err != nil {
+	// --no-gpg-sign: this composite commit is dogfood-only and never pushed
+	// (refuseDogfoodPush), so it must not depend on the host's signing agent.
+	if out, err := runDeploymentGit(ctx, repo, "merge", "--no-ff", "--no-edit", "--no-gpg-sign", ref); err != nil {
 		abortOut, abortErr := runDeploymentGit(ctx, repo, "merge", "--abort")
 		cleanup()
 		if abortErr != nil {

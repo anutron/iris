@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/anutron/iris/internal/argus"
+	"github.com/anutron/iris/internal/config"
 )
 
 // PushOptions captures the per-call knobs for Push.
@@ -45,9 +46,19 @@ func Push(ctx context.Context, client *argus.Client, taskID string, opts PushOpt
 		return nil, fmt.Errorf("determine default branch: %w", err)
 	}
 
+	// Read the full ref: resolved.Branch is abbreviated, which is "HEAD" for a
+	// detached worktree and "heads/x" when a tag shares x's name. "HEAD" would
+	// name the host's checkout (the dogfood tip after a deploy) in the source
+	// repo, where the push runs.
+	headRef, err := runGit(ctx, resolved.WorktreePath, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil {
+		return nil, fmt.Errorf("refusing to push: the task worktree has a detached HEAD (finish any rebase and check out the task branch)")
+	}
+	taskBranch := strings.TrimPrefix(strings.TrimSpace(headRef), "refs/heads/")
+
 	// Compute the effective branch: use the override when provided, otherwise
 	// fall back to the task's resolved branch.
-	effective := resolved.Branch
+	effective := taskBranch
 	if opts.Branch != "" {
 		effective = opts.Branch
 	}
@@ -61,8 +72,19 @@ func Push(ctx context.Context, client *argus.Client, taskID string, opts PushOpt
 	if strings.HasPrefix(effective, "-") {
 		return nil, fmt.Errorf("invalid branch name %q (must not begin with '-')", effective)
 	}
+	// Reject anything but a plain branch name: "x:y" would be read as part of
+	// a source:destination refspec.
+	if !config.ValidGitBranchName(effective) {
+		return nil, fmt.Errorf("invalid branch name %q", effective)
+	}
 	if effective == defaultBranch {
 		return nil, fmt.Errorf("refusing to push default branch %q", effective)
+	}
+
+	// Check both ends: the pushed source (the task's branch) and the name it
+	// takes on the remote.
+	if err := refuseDogfoodPush(ctx, resolved.SourceRepo, taskBranch, effective); err != nil {
+		return nil, err
 	}
 
 	// Compute the effective remote: use the override when provided, otherwise
@@ -88,14 +110,16 @@ func Push(ctx context.Context, client *argus.Client, taskID string, opts PushOpt
 		return nil, fmt.Errorf("unknown git remote %q in source repo %s", remote, resolved.SourceRepo)
 	}
 
-	// Push resolved.Branch (the task's actual, always-current work) as the
+	// Push taskBranch (the task's actual, always-current work) as the
 	// source, naming it effective (the possibly-overridden name) on the
 	// remote. A bare `push <remote> <effective>` would instead read
 	// whatever local ref is literally named <effective> in the shared
 	// source repo — which, under a branch= override, can be a stale,
 	// unrelated ref left over from other tasks, silently publishing the
 	// wrong commit while still reporting success.
-	refspec := resolved.Branch + ":" + effective
+	// The destination is qualified too, so a same-named tag on the remote
+	// cannot make it ambiguous.
+	refspec := "refs/heads/" + taskBranch + ":refs/heads/" + effective
 	pushArgs := []string{"push", remote, refspec}
 	if opts.ForceWithLease {
 		pushArgs = append(pushArgs, "--force-with-lease")
@@ -118,7 +142,7 @@ func Push(ctx context.Context, client *argus.Client, taskID string, opts PushOpt
 	// configurable git_transfer_timeout_seconds.
 	readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), postTransferReadTimeout)
 	defer readCancel()
-	sha, err := runGit(readCtx, resolved.SourceRepo, "rev-parse", remote+"/"+effective)
+	sha, err := runGit(readCtx, resolved.SourceRepo, "rev-parse", "refs/remotes/"+remote+"/"+effective)
 	if err != nil {
 		return nil, fmt.Errorf("rev-parse %s/%s: %w", remote, effective, err)
 	}

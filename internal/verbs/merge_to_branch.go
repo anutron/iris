@@ -69,6 +69,17 @@ func MergeToBranch(ctx context.Context, client *argus.Client, taskID, targetBran
 	mu := lockSourceRepo(resolved.SourceRepo)
 	defer mu.Unlock()
 
+	// A real run pushes target_branch with source_ref merged into it; a dry
+	// run pushes nothing.
+	if !opts.DryRun {
+		if err := refuseDogfoodPush(ctx, resolved.SourceRepo, targetBranch, sourceRef); err != nil {
+			return nil, err
+		}
+		if err := refuseDogfoodOnlySource(ctx, resolved.SourceRepo, sourceRef); err != nil {
+			return nil, err
+		}
+	}
+
 	if opts.DryRun {
 		return dryRunMergeToBranchLocked(ctx, resolved, targetBranch, sourceRef)
 	}
@@ -140,6 +151,14 @@ func setupScratchWorktree(ctx context.Context, sourceRepo, targetBranch string) 
 	if out, err := runGit(ctx, sourceRepo, "worktree", "add", tempDir, targetBranch); err != nil {
 		_ = os.RemoveAll(tempDir)
 		return "", nil, fmt.Errorf("checkout target_branch %s in scratch worktree: %w; log:\n%s", targetBranch, err, out)
+	}
+
+	// A name such as "main-worktree/HEAD" detaches here, yet `git push` would
+	// follow it to another branch. Only a checkout attached to exactly
+	// refs/heads/<target_branch> is acceptable.
+	if head, err := runGit(ctx, tempDir, "symbolic-ref", "--quiet", "HEAD"); err != nil || strings.TrimSpace(head) != "refs/heads/"+targetBranch {
+		cleanup()
+		return "", nil, fmt.Errorf("target_branch %q is not a branch name (pass a plain local or origin branch)", targetBranch)
 	}
 
 	if _, err := runGit(ctx, tempDir, "rev-parse", "--verify", "--quiet", "origin/"+targetBranch); err == nil {
@@ -217,7 +236,7 @@ func mergeToBranchLocked(ctx context.Context, resolved *ResolvedRepo, targetBran
 	}
 	mergeSHA := strings.TrimSpace(sha)
 
-	if out, err := runGit(ctx, worktreePath, "push", "origin", targetBranch); err != nil {
+	if out, err := runGit(ctx, worktreePath, "push", "origin", "refs/heads/"+targetBranch+":refs/heads/"+targetBranch); err != nil {
 		return nil, fmt.Errorf("push %s to origin: %w; log:\n%s", targetBranch, err, out)
 	} else {
 		logBuf.WriteString(out)

@@ -152,6 +152,15 @@ func Publish(ctx context.Context, client *argus.Client, in PublishInput) (*Publi
 		})
 		return nil, err
 	}
+	if in.Push {
+		if err := refuseDogfoodPush(ctx, src, targetBranch); err != nil {
+			writeAudit(AuditEntry{
+				Caller: caller, TargetSourceRepo: src, Mode: "publish", Outcome: "failure",
+				FailureReason: err.Error(),
+			})
+			return nil, err
+		}
+	}
 	// 2e. Capture worktree HEAD now (before lock so we fail fast on a broken worktree).
 	wtSHA, err := runGit(ctx, wt, "rev-parse", "HEAD")
 	if err != nil {

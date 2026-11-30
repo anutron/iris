@@ -241,7 +241,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_merge_to_branch",
-			Description: "Merge an arbitrary source_ref into an arbitrary long-lived target_branch and push, for integration branches that are not the default branch. Resolves the source repo from the argus task_id (used only for repo resolution/allowlisting — target_branch and source_ref are not constrained to any prefix, unlike iris_merge_to_master's argus/-prefix restriction on its source). Performs the merge in a scratch `git worktree add` in a temp directory that is removed on exit, so the source repo's current checkout is NEVER changed. Refuses an empty/dash-leading target_branch or source_ref, merging a branch into itself, and targeting the default/protected branch (use iris_merge_to_master for that). With `dry_run: true`, previews via `git merge --no-commit --no-ff` in the scratch worktree, returning `would_succeed`/`files_changed`/`conflicts` without pushing or running the post_merge hook. When `.iris.toml` on target_branch declares a `[post_merge]` hook, iris runs it after a successful push and captures the outcome in `post_merge`.",
+			Description: "Merge an arbitrary source_ref into an arbitrary long-lived target_branch and push, for integration branches that are not the default branch. Resolves the source repo from the argus task_id (used only for repo resolution/allowlisting — target_branch and source_ref are not constrained to any prefix, unlike iris_merge_to_master's argus/-prefix restriction on its source). Performs the merge in a scratch `git worktree add` in a temp directory that is removed on exit, so the source repo's current checkout is NEVER changed. Refuses an empty/dash-leading target_branch or source_ref, merging a branch into itself, and targeting the default/protected branch (use iris_merge_to_master for that). A real (non-dry-run) merge also refuses the configured dogfood branch as target_branch or source_ref, because it carries unsigned dogfood-only commits. With `dry_run: true`, previews via `git merge --no-commit --no-ff` in the scratch worktree, returning `would_succeed`/`files_changed`/`conflicts` without pushing or running the post_merge hook. When `.iris.toml` on target_branch declares a `[post_merge]` hook, iris runs it after a successful push and captures the outcome in `post_merge`.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -257,7 +257,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_push",
-			Description: "Push the task's branch from the canonical source repo to origin, or to another configured remote by name (never a URL). Refuses the default branch. Runs detached under git_transfer_timeout_seconds (.iris.toml, default 300s). Waits up to wait_seconds (default 20, max 25); completed transfers return the effective remote and remote_sha, otherwise returns {run_id, status: queued/running}. Poll iris_run_result(run_id) until it returns the final result; a handle means still in progress, not failure. Identical in-progress calls join the same run. Errors retain [timeout], [auth_failure], [network_failure], [other_failure]. After timeout or an unknown run_id, verify remote state before retrying. No pending-auth state is inferred. Use remote=upstream and a same-repo PR when upstream CI is needed.",
+			Description: "Push the task's branch from the canonical source repo to origin, or to another configured remote by name (never a URL). Refuses the default branch, and the configured dogfood branch (as source or destination) because it carries unsigned dogfood-only commits. Runs detached under git_transfer_timeout_seconds (.iris.toml, default 300s). Waits up to wait_seconds (default 20, max 25); completed transfers return the effective remote and remote_sha, otherwise returns {run_id, status: queued/running}. Poll iris_run_result(run_id) until it returns the final result; a handle means still in progress, not failure. Identical in-progress calls join the same run. Errors retain [timeout], [auth_failure], [network_failure], [other_failure]. After timeout or an unknown run_id, verify remote state before retrying. No pending-auth state is inferred. Use remote=upstream and a same-repo PR when upstream CI is needed.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -398,7 +398,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_dogfood_deploy",
-			Description: "Deploy a ref to the configured dogfood branch in one step: claim the lease first, then build, restart and wait for configured ports/health URLs. Host stays on dogfood; never manually checkout main/reload/checkout dogfood. compose=true merges ref with --no-ff onto the current dogfood tip, preserving unmerged work. Direct deployment retains the commit-dropping guard (force overrides only that guard). lease_override bypasses only the lease. Slow calls return a run_id to poll with iris_run_result. Reports built_commit, served_commit after readiness, evidence and warnings. Self-reloading iris loses in-memory runs and reports restart_pending; verify externally. " + verbs.DogfoodReleaseGuidance,
+			Description: "Deploy a ref to the configured dogfood branch in one step: claim the lease first, then build, restart and wait for configured ports/health URLs. Host stays on dogfood; never manually checkout main/reload/checkout dogfood. compose=true merges ref with --no-ff onto the current dogfood tip, preserving unmerged work; that merge commit is created unsigned, and the dogfood branch is never pushed. Direct deployment retains the commit-dropping guard (force overrides only that guard). lease_override bypasses only the lease. Slow calls return a run_id to poll with iris_run_result. Reports built_commit, served_commit after readiness, evidence and warnings. Self-reloading iris loses in-memory runs and reports restart_pending; verify externally. " + verbs.DogfoodReleaseGuidance,
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -459,7 +459,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_ship_feature",
-			Description: "Ship a feature branch to origin's default branch via a GitHub pull request. via=\"pr\" pushes the branch and opens a PR targeting the default branch, then stops — the worker returns after review. It never merges, fetches, or touches the dogfood branch/manifest. Refuses the default branch, a branch that does not exist locally, and any via other than \"pr\" (pr-auto is a later stage). pr_title defaults to the branch's last commit subject when omitted. Returns shipped, pr_number, pr_url, and (for pr mode) merged=false / fetched=false.",
+			Description: "Ship a feature branch to origin's default branch via a GitHub pull request. via=\"pr\" pushes the branch and opens a PR targeting the default branch, then stops — the worker returns after review. It never merges, fetches, or touches the dogfood branch/manifest. Refuses the default branch, the configured dogfood branch, a branch that does not exist locally, and any via other than \"pr\" (pr-auto is a later stage). pr_title defaults to the branch's last commit subject when omitted. Returns shipped, pr_number, pr_url, and (for pr mode) merged=false / fetched=false.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -580,7 +580,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_publish",
-			Description: "From an argus worktree, update the source repo's currently-checked-out branch to the worktree's HEAD, then rebuild and restart via the project's .iris.toml. Default is ff-only; pass reset=true for hard reset (atomic ref+working-tree). Optional push=true also pushes the target branch to origin (subject to the same default-branch refusal as iris:push). v1.2 constraint: the target branch must equal the source repo's current branch.",
+			Description: "From an argus worktree, update the source repo's currently-checked-out branch to the worktree's HEAD, then rebuild and restart via the project's .iris.toml. Default is ff-only; pass reset=true for hard reset (atomic ref+working-tree). Optional push=true also pushes the target branch to origin (subject to the same default-branch and dogfood-branch refusals as iris:push; the dogfood refusal happens before any update). v1.2 constraint: the target branch must equal the source repo's current branch.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
