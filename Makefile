@@ -23,4 +23,14 @@ clean:
 	rm -rf $(BIN_DIR)
 
 install-dev: build
-	cp $(BIN) $$HOME/bin/iris
+	@set -eu; \
+	dir="$$HOME/bin"; \
+	dest="$$dir/iris"; \
+	mkdir -p "$$dir"; \
+	if [ -d "$$dest" ]; then printf '%s is a directory\n' "$$dest" >&2; exit 1; fi; \
+	tmp=$$(mktemp "$$dir/.iris-install.XXXXXX"); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	trap 'exit 1' HUP INT TERM; \
+	cp -p "$(BIN)" "$$tmp"; \
+	mv -f "$$tmp" "$$dest"; \
+	printf 'Installed %s\n' "$$dest"
