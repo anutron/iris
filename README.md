@@ -238,7 +238,7 @@ The `exit_code` mechanism respawns the process that exited. When `iris reload` r
 
 - invoke `iris_reload` via MCP from a Claude session (primary path)
 - `iris reload <other-iris-managed-project>` for cross-target reloads
-- `iris run-build && launchctl kickstart -k gui/$UID/<label>` to manually bounce the daemon after a build
+- From the Iris checkout, run `./scripts/host-rollout.sh "$PWD"` to fast-forward main, install the signed build, and restart the Iris LaunchAgent. The script checks for a new running Iris PID and prints PASS or FAIL with the UTC-timestamped log path under `~/.sketch/logs/`.
 
 ### Iris's own `.iris.toml`
 
