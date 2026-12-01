@@ -56,7 +56,7 @@ func githubHTTPSRemote(raw string) (string, error) {
 
 // gitTransferCommand confines credentials to one command's environment.
 // The returned redactor must be applied before capturing any output/error.
-func gitTransferCommand(ctx context.Context, dir string, args []string, resolve tokenResolver) (*exec.Cmd, func(string) string, error) {
+func gitTransferCommand(ctx context.Context, dir string, args []string, resolve tokenResolver, opts gitTransferOptions) (*exec.Cmd, func(string) string, error) {
 	identity := func(s string) string { return s }
 	source, sc, err := config.LoadGitAuth(dir)
 	fail := func(err error) (*exec.Cmd, func(string) string, error) {
@@ -69,13 +69,21 @@ func gitTransferCommand(ctx context.Context, dir string, args []string, resolve 
 	if err != nil {
 		return fail(err)
 	}
+	full := []string{"-C", dir}
+	if opts.disableMirror {
+		// Git applies remote.<name>.mirror even after parsing --no-mirror.
+		full = append(full, "-c", "remote."+args[1]+".mirror=false")
+	}
 	if source == "" {
-		return hostexec.CommandContext(ctx, nil, "git", append([]string{"-C", dir}, args...)...), identity, nil
+		return hostexec.CommandContext(ctx, nil, "git", append(full, args...)...), identity, nil
 	}
-	if len(args) < 2 || (args[0] != "push" && args[0] != "fetch") {
-		return fail(fmt.Errorf("unsupported token-auth transfer"))
+	remote := opts.readPushRemote
+	if remote == "" {
+		if len(args) < 2 || (args[0] != "push" && args[0] != "fetch") {
+			return fail(fmt.Errorf("unsupported token-auth transfer"))
+		}
+		remote = args[1]
 	}
-	remote := args[1]
 	// Read raw config, not get-url's globally rewritten URL. Exact per-command
 	// rewrite rules take precedence over broad inherited insteadOf rules.
 	raw, err := runGit(ctx, dir, "config", "--get-all", "remote."+remote+".url")
@@ -90,7 +98,7 @@ func gitTransferCommand(ctx context.Context, dir string, args []string, resolve 
 	if err != nil {
 		return fail(err)
 	}
-	if args[0] == "push" {
+	if args[0] == "push" || opts.readPushRemote != "" {
 		pushRaw, pushErr := runGit(ctx, dir, "config", "--get-all", "remote."+remote+".pushurl")
 		var exitErr *exec.ExitError
 		if pushErr != nil && !(errors.As(pushErr, &exitErr) && exitErr.ExitCode() == 1) {
@@ -112,9 +120,14 @@ func gitTransferCommand(ctx context.Context, dir string, args []string, resolve 
 	if !ok || token == "" || strings.ContainsAny(token, "\r\n\x00") {
 		return fail(fmt.Errorf("cannot resolve usable git authentication token from %s", source))
 	}
-	full := []string{"-C", dir, "-c", "credential.helper=", "-c", "credential.helper=" + gitTokenHelper, "-c", "http.followRedirects=false"}
+	full = append(full, "-c", "credential.helper=", "-c", "credential.helper="+gitTokenHelper, "-c", "http.followRedirects=false")
 	for _, rawURL := range urls {
 		full = append(full, "-c", "url."+https+".insteadOf="+rawURL, "-c", "url."+https+".pushInsteadOf="+rawURL)
+	}
+	if opts.readPushRemote != "" {
+		// The push endpoint was validated against the fetch URL above. Use the
+		// validated HTTPS URL even if get-url already applied a host rewrite.
+		args = []string{"ls-remote", "--refs", "--", https, args[4]}
 	}
 	full = append(full, args...)
 	var env []string

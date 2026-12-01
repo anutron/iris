@@ -87,6 +87,30 @@ func TestTag_DefaultMessageWhenEmpty(t *testing.T) {
 	}
 }
 
+func TestTag_ExplicitTarget(t *testing.T) {
+	t.Parallel()
+	src, wt, bare := setupRepoWithBareAndWorktree(t, "tag-target")
+	g := gitRunner(t)
+	approved := remoteRef(t, bare, "refs/heads/main")
+	g(wt, "push", "origin", "HEAD:refs/heads/main")
+	result, err := Tag(context.Background(), TagInput{
+		Client: stubArgus(t, src, wt), TaskID: "task-tag", Tag: "v1.63.0", Target: approved,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := remoteRef(t, bare, "refs/tags/v1.63.0^{commit}"); got != approved || result.SHA != approved {
+		t.Fatalf("tagged remote SHA %q, reported %q, want %q", got, result.SHA, approved)
+	}
+}
+
+func TestTag_RefusesDashLeadingTarget(t *testing.T) {
+	_, err := Tag(context.Background(), TagInput{Tag: "v1", Target: "--help"})
+	if err == nil || !strings.Contains(err.Error(), "invalid target") {
+		t.Fatalf("want target validation error, got %v", err)
+	}
+}
+
 func TestTag_RefusesExistingLocalTag(t *testing.T) {
 	t.Parallel()
 	src, wt, _ := setupRepoWithBareAndWorktree(t, "tag-local-exists")

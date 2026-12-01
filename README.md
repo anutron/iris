@@ -8,7 +8,9 @@ Greek-pantheon naming continues from [argus](https://github.com/drn/argus) and [
 
 ## Status
 
-The full verb set has shipped and archived: host-side git/gh operations (`merge_to_master`, `merge_to_branch`, `push`, `gh_pr_*`, `branch_*`, `cherry_pick`, `checkout`, `fetch`, `tag`, `complete_task`), build and check runners (`run_build`, `run_checks`, polled with `run_result` when they outlast a call), daemon self-management (`reload`, `publish`, `validate_config`, `ls`, `status`), and the dogfood/ship workflow (`dogfood_deploy`, `set_dogfood`, `ship_feature`, `set_local_config`). Each verb's base spec lives under [`openspec/specs/`](./openspec/specs/); the change folders that introduced them are archived under [`openspec/changes/archive/`](./openspec/changes/archive/).
+Iris exposes host-side git/gh operations (`merge_to_master`, `merge_to_branch`, `push`, `push_ref`, `gh_pr_*`, `branch_*`, `cherry_pick`, `checkout`, `fetch`, `tag`, `complete_task`), build and check runners (`run_build`, `run_checks`, polled with `run_result` when they outlast a call), daemon self-management (`reload`, `publish`, `validate_config`, `ls`, `status`), and the dogfood/ship workflow (`dogfood_deploy`, `set_dogfood`, `ship_feature`, `set_local_config`). Base specs live under [`openspec/specs/`](./openspec/specs/).
+
+GitHub Actions runs `make test` on pull requests and pushes to main. Run the same race-enabled Go suite locally with that command.
 
 Read [`SKETCH.md`](./SKETCH.md) for the full design context. In-flight work lives in the active change folders under [`openspec/changes/`](./openspec/changes/).
 
@@ -67,6 +69,8 @@ iris merge-to-master <task-id>     Merge an argus task's branch into the source 
 iris merge-to-branch <task-id> <target-branch> <source-ref>
                                    Merge an arbitrary source-ref into an arbitrary long-lived target-branch and push, via a scratch worktree that never disturbs the source repo's checkout (--no-ff, -m, --dry-run). Refuses the default/protected branch as target.
 iris push <task-id>                Push the task's branch to origin (host-side; --force-with-lease, --branch, --remote <name>). Failures classify as [timeout]/[auth_failure]/[network_failure]/[other_failure].
+iris push-ref <task-id> --source <ref-or-sha> --destination <full-ref>
+                                   Push an exact source to a remote branch or tag, including the default branch. Supports --remote, --force-with-lease, and --expected-sha.
 iris gh-pr-create <task-id> -t T   Create a GitHub PR via gh CLI (--title required; --body, --draft, --head, --base-repo <owner/repo>, --base <branch>).
 iris gh-pr-merge <task-id> -p N    Merge a GitHub PR via gh CLI (--strategy squash|merge|rebase).
 iris gh-pr-view <task-id> -p N     Read a GitHub PR's state via gh CLI (--json state/checks/reviews/...).
@@ -85,8 +89,8 @@ iris cherry-pick <task-id> <commit> <target-branch>
                                    Checkout target-branch and apply commit; aborts cleanly on conflict. Refuses default branch as target.
 iris checkout <task-id> <branch> [--force]
                                    Switch the source repo to a branch. --force aborts in-progress merge/cherry-pick/rebase and discards uncommitted changes first (recovery path).
-iris tag <task-id> --tag <name> [--message "..."]
-                                   Create an annotated tag at origin/<default-branch> and push it to origin.
+iris tag <task-id> --tag <name> [--message "..."] [--target <ref-or-sha>]
+                                   Create and push an annotated tag at the chosen commit. Defaults to origin/<default-branch>.
 iris dogfood-deploy --ref <ref> [--compose] [--task <id>]
                                    Build/restart on dogfood, wait for readiness, and leave dogfood checked out. Requires its lease.
 iris set-dogfood --sha <sha> --manifest <path|json> [--task <id>]
@@ -117,9 +121,18 @@ iris gh-pr-create <task-id> --title "..." --base-repo drn/argus
 - `--base-repo` opens a same-repo PR on that `owner/repo` and **bypasses fork auto-detection** (the head is not fork-qualified; the branch must already exist there). Without it, `iris:gh_pr_create` opens a same-repo PR on origin, or — when origin is a fork — a cross-fork PR into the upstream parent (which won't run CI).
 - `--base <branch>` independently selects the target **branch** (e.g. a long-lived integration branch) within whichever repo `--base-repo`/fork-detection/origin selected. Omit it and each mode's existing default branch applies unchanged.
 
-Both `iris push` and `iris fetch` run under iris's own `git_transfer_timeout_seconds` deadline (default 300s, configurable in `.iris.toml`), independent of the caller's request timeout. A failure names its kind so you know what to do next: `[timeout]` means iris's own deadline fired — check `iris fetch`/`iris status` before assuming success or failure rather than blindly retrying; `[auth_failure]` / `[network_failure]` mean fix credentials/connectivity before retrying; `[other_failure]` covers everything else (e.g. non-fast-forward).
+`iris push`, `iris push-ref`, and `iris fetch` use iris's `git_transfer_timeout_seconds` deadline per Git network operation (default 300s, configurable in `.iris.toml`). Verify remote state after a `[timeout]` before retrying. Fix credentials or connectivity for `[auth_failure]` or `[network_failure]`. Git rejections such as non-fast-forward are `[other_failure]`.
 
-The MCP tools `iris_push` and `iris_fetch` wait up to `wait_seconds` (default 20, max 25), then return a non-error `{run_id, status}` handle if still in progress. Status is `queued` before acquiring the source-repo lock and `running` afterward. Poll `iris_run_result(run_id)` until it returns the existing final payload or classified error. Identical in-progress requests join the same run. Handles and results are in memory, retained for one hour after completion; after a restart an unknown handle means the outcome is unknown, so verify remote state before retrying a transfer. `running` does not imply authentication is pending.
+The MCP tools `iris_push`, `iris_push_ref`, and `iris_fetch` wait up to `wait_seconds` (default 20, max 25), then return a `{run_id, status}` handle if still in progress. Status is `queued` before acquiring the source-repo lock and `running` afterward. Poll `iris_run_result(run_id)` for the final payload or classified error. Identical in-progress requests join the same run. Iris retains results in memory for one hour after completion. If a run ID is unknown, verify remote state before retrying.
+
+### Publishing an exact release commit
+
+```bash
+iris tag <task-id> --tag v1.63.0 --target 82f5aab03
+iris push-ref <task-id> --source 'v1.63.0^{commit}' --destination refs/heads/production
+```
+
+`iris_push_ref` takes `source` and `destination` plus an optional configured remote name, which defaults to `origin`. It uses Git's ordinary fast-forward checks for branch updates. To opt into a rewrite, pass `force_with_lease=true`. Use `expected_sha` to pin the current remote object ID, or omit it to use the observed `before_sha`. The result includes the push endpoint's `before_sha` and `after_sha`. An empty SHA means the ref was absent. For a remote with multiple push URLs, the result also lists each endpoint's observations in configured order, and a leased push requires a common before SHA.
 
 Check results returned inline or through `iris_run_result` keep `{command, exit_code, output}`. For output over 64 KiB, `output` is a UTF-8-safe tail; `output_truncated`, `output_bytes`, and `log_path` identify the truncation and full log. Large RSpec logs also include recognized summary counts and a failure excerpt capped at 16 KiB (`failure_section_truncated` indicates shortening). Exit code is authoritative. Non-zero exits remain MCP errors; large failures add a second JSON content block containing the result metadata. Small success and failure responses are unchanged. Timeouts preserve output under the same policy, with exit code -1.
 
@@ -141,7 +154,7 @@ bootstrap_source = "env://OP_SERVICE_ACCOUNT_TOKEN"
 bootstrap_target = "OP_SERVICE_ACCOUNT_TOKEN"
 ```
 
-Iris resolves the token at runtime and supplies it only to the git subprocess environment and credential helper. Push/fetch use HTTPS for the same GitHub repository as the selected named remote (`origin` by default), without changing the stored remote. Inherited credential helpers, terminal prompts and askpass prompts are disabled for these commands. Missing/rejected tokens return `[auth_failure]`; they never fall back to interactive SSH. Captured output redacts credentials. Malformed or unreadable auth config also fails closed. Empty/unset `git_auth_token_source` disables the opt-in. This applies to `iris_push`/`iris_fetch` and their CLI counterparts, not other verbs that internally invoke git.
+Iris resolves the token at runtime and supplies it only to the Git subprocess environment and credential helper. Push and fetch use HTTPS for the same GitHub repository as the selected named remote (`origin` by default), without changing the stored remote. Inherited credential helpers, terminal prompts and askpass prompts are disabled for these commands. Missing or rejected tokens return `[auth_failure]`. Captured output redacts credentials. Malformed or unreadable auth config also fails closed. Empty or unset `git_auth_token_source` disables the opt-in. It applies to `iris_push`, `iris_push_ref`, `iris_fetch`, and their CLI counterparts.
 
 A classic PAT with `repo` and `workflow` scopes can span the different owners `anutron` and `drn`; a fine-grained token is limited to one resource owner. The tradeoff is broader repository access for a classic token ([GitHub token documentation](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)). Keep it in the service-account-accessible 1Password item, choose an expiry, and rotate it there. Iris does not alter global git, SSH or 1Password configuration.
 
@@ -293,7 +306,7 @@ The opt-in dogfood and ship verbs cover the recurring "run a composed dev build 
 
 ### Origin-first invariant
 
-Local `main` (the `default_branch`) is **read-only relative to `origin`** — it only moves via `iris:fetch`, never by being pushed. `iris:push`'s default-branch refusal is unchanged; there is no direct-push-to-main path. The dogfood branch is the mutable surface, and it lives at a distinct ref (hence `dogfood_branch != default_branch`). This keeps argus's fork-from-local-main behavior reproducible and eliminates the "unpushed main commits" failure mode.
+The dogfood workflow keeps its mutable branch distinct from the default branch (`dogfood_branch != default_branch`). Use `iris_fetch` to refresh tracking refs. Use `iris_push_ref` when a release calls for an explicit update to a remote branch, including the default branch.
 
 Use `iris_dogfood_deploy` for everyday deployments. Agents resolve merge conflicts; Iris can perform a simple `--no-ff` composition onto the existing dogfood tip.
 
