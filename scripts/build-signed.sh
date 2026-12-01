@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build iris and sign it with a STABLE code-signing identity, then install it
-# ATOMICALLY at bin/iris. Driven by `make build` (what .iris.toml runs).
+# ATOMICALLY at bin/iris. Used by `make build` and `make install-dev`.
 #
 # Why: iris reads a Keychain item at startup (secrets.op bootstrap_source =
 # keychain://...). Keychain "Always Allow" grants are bound to the binary's code

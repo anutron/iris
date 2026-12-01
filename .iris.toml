@@ -2,7 +2,7 @@ schema_version = 1
 default_branch = "main"
 
 [build]
-command = ["make", "build"]
+command = ["make", "install-dev"]
 
 [restart]
 mechanism = "exit_code"

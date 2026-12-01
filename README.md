@@ -242,7 +242,7 @@ The `exit_code` mechanism respawns the process that exited. When `iris reload` r
 
 ### Iris's own `.iris.toml`
 
-Iris ships its own `.iris.toml` at the repo root. The same six-line example above is what iris itself uses when reloading. The argus project allowlist is not consulted for self-reloads.
+Iris ships its own `.iris.toml` at the repo root. Self-reloads run `make install-dev` after pulling main. That builds and signs the LaunchAgent binary at `bin/iris` and refreshes the CLI at `~/bin/iris` before the daemon restarts.
 
 ### Local vs shared config
 
