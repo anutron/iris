@@ -83,7 +83,7 @@ func TestTransferHandlers_FastInline(t *testing.T) {
 }
 
 func TestTransferHandlers_SlowPollAndRestart(t *testing.T) {
-	for _, op := range []string{"push", "fetch"} {
+	for _, op := range []string{"push", "push_ref", "fetch"} {
 		t.Run(op, func(t *testing.T) {
 			client, src, bare, sha := transferFixture(t)
 			// A remote helper blocks until released, so polling and duplicate
@@ -106,12 +106,17 @@ func TestTransferHandlers_SlowPollAndRestart(t *testing.T) {
 			t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
 			runs := NewRunRegistry()
 			var h Handler = NewPushHandler(client, runs)
+			options := ""
+			if op == "push_ref" {
+				h = NewPushRefHandler(client, runs)
+				options = `,"source":"` + sha + `","destination":"refs/heads/production"`
+			}
 			if op == "fetch" {
 				h = NewFetchHandler(client, runs)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			input := json.RawMessage(`{"task_id":"T","wait_seconds":0}`)
+			input := json.RawMessage(`{"task_id":"T","wait_seconds":0` + options + `}`)
 			handle := decodeRunning(t, h.Handle(ctx, input))
 			id := handle["run_id"].(string)
 			cancel() // the operation must survive the initiating call.
@@ -132,7 +137,7 @@ func TestTransferHandlers_SlowPollAndRestart(t *testing.T) {
 			// A nonzero bounded wait must return while the remote is blocked,
 			// and wait duration must not change the deduplication identity.
 			started := time.Now()
-			bounded := decodeRunning(t, h.Handle(context.Background(), json.RawMessage(`{"task_id":"T","wait_seconds":1}`)))
+			bounded := decodeRunning(t, h.Handle(context.Background(), json.RawMessage(`{"task_id":"T","wait_seconds":1`+options+`}`)))
 			if bounded["run_id"] != id || time.Since(started) > 3*time.Second {
 				t.Fatalf("bounded wait did not join promptly: %v", bounded)
 			}
@@ -182,6 +187,9 @@ func TestTransferHandlers_SlowPollAndRestart(t *testing.T) {
 			if op == "push" && body["remote_sha"] != sha {
 				t.Fatal(body)
 			}
+			if op == "push_ref" && (body["before_sha"] != "" || body["after_sha"] != sha) {
+				t.Fatal(body)
+			}
 			if op == "fetch" {
 				if _, ok := body["refs_updated"]; !ok || body["fetched"] != true {
 					t.Fatal(body)
@@ -214,7 +222,7 @@ func TestTransferHandlers_AuthFailure(t *testing.T) {
 }
 
 func TestTransferHandlers_InvalidInput(t *testing.T) {
-	for _, h := range []Handler{NewPushHandler(nil, NewRunRegistry()), NewFetchHandler(nil, NewRunRegistry())} {
+	for _, h := range []Handler{NewPushHandler(nil, NewRunRegistry()), NewPushRefHandler(nil, NewRunRegistry()), NewFetchHandler(nil, NewRunRegistry())} {
 		for _, input := range []string{`{`, `{}`, `{"task_id":"T","wait_seconds":"bad"}`} {
 			if resp := h.Handle(context.Background(), json.RawMessage(input)); !resp.IsError {
 				t.Fatalf("accepted %s: %+v", input, resp)

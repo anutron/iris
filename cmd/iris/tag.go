@@ -17,12 +17,13 @@ func newTagCmd() *cobra.Command {
 	var (
 		tag     string
 		message string
+		target  string
 	)
 
 	cmd := &cobra.Command{
 		Use:   "tag <task-id>",
-		Short: "Create an annotated tag at origin/<default-branch> and push it (direct host invocation)",
-		Long:  "Run iris:tag directly against the host shell. Creates an annotated tag at the SHA of origin/<default-branch> and pushes it to origin. Refuses if the tag already exists locally or on origin.",
+		Short: "Create an annotated tag at a commit and push it to origin",
+		Long:  "Create and push an annotated tag to origin. The target ref or SHA defaults to origin/<default-branch>. Refuses if the tag already exists locally or on origin.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			taskID := args[0]
@@ -42,7 +43,7 @@ func newTagCmd() *cobra.Command {
 			client := argus.New(fmt.Sprintf("http://127.0.0.1:%d", apiPort), token)
 
 			result, err := verbs.Tag(cmd.Context(), verbs.TagInput{
-				Client: client, TaskID: taskID, Tag: tag, Message: message,
+				Client: client, TaskID: taskID, Tag: tag, Message: message, Target: target,
 			})
 			if err != nil {
 				return err
@@ -54,6 +55,7 @@ func newTagCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&tag, "tag", "", "tag name (required)")
 	cmd.Flags().StringVar(&message, "message", "", "annotation message (default \"Released by iris\")")
+	cmd.Flags().StringVar(&target, "target", "", "commit ref or SHA (default origin/<default-branch>)")
 	_ = cmd.MarkFlagRequired("tag")
 	return cmd
 }

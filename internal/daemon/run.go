@@ -80,6 +80,7 @@ func Start(ctx context.Context, cfg *config.Config, log *slog.Logger) (*Daemon, 
 	mcpSrv.RegisterHandler("iris_merge_to_master", mcp.NewMergeToMasterHandler(client))
 	mcpSrv.RegisterHandler("iris_merge_to_branch", mcp.NewMergeToBranchHandler(client))
 	mcpSrv.RegisterHandler("iris_push", mcp.NewPushHandler(client, runs))
+	mcpSrv.RegisterHandler("iris_push_ref", mcp.NewPushRefHandler(client, runs))
 	mcpSrv.RegisterHandler("iris_gh_pr_create", mcp.NewGHPRCreateHandler(client))
 	mcpSrv.RegisterHandler("iris_gh_pr_merge", mcp.NewGHPRMergeHandler(client))
 	mcpSrv.RegisterHandler("iris_gh_pr_view", mcp.NewGHPRViewHandler(client))
@@ -257,7 +258,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_push",
-			Description: "Push the task's branch from the canonical source repo to origin, or to another configured remote by name (never a URL). Refuses the default branch. Runs detached under git_transfer_timeout_seconds (.iris.toml, default 300s). Waits up to wait_seconds (default 20, max 25); completed transfers return the effective remote and remote_sha, otherwise returns {run_id, status: queued/running}. Poll iris_run_result(run_id) until it returns the final result; a handle means still in progress, not failure. Identical in-progress calls join the same run. Errors retain [timeout], [auth_failure], [network_failure], [other_failure]. After timeout or an unknown run_id, verify remote state before retrying. No pending-auth state is inferred. Use remote=upstream and a same-repo PR when upstream CI is needed.",
+			Description: "Push the task's branch from the canonical source repo to a configured remote by name (default origin). Use iris_push_ref for explicit source/destination refs, including default-branch and tag destinations. Runs detached under git_transfer_timeout_seconds (.iris.toml, default 300s). Waits up to wait_seconds (default 20, max 25); completed transfers return the effective remote and remote_sha, otherwise returns {run_id, status: queued/running}. Poll iris_run_result(run_id) until it returns the final result. Identical in-progress calls join the same run. Errors retain [timeout], [auth_failure], [network_failure], [other_failure]. After timeout or an unknown run_id, verify remote state before retrying. Use remote=upstream and a same-repo PR when upstream CI is needed.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -268,6 +269,23 @@ func toolDefinitions() []mcp.ToolDefinition {
 					"wait_seconds":     map[string]any{"type": "integer", "minimum": 0, "maximum": 25, "default": 20, "description": "Seconds to wait before returning a run_id for iris_run_result; clamped to 0-25."},
 				},
 				"required": []string{"task_id"},
+			},
+		},
+		{
+			Name:        "iris_push_ref",
+			Description: "Push one exact source ref, SHA, or tag (including tag^{commit}) to a full remote branch or tag ref, including the default branch. Select a configured remote by name, default origin. Git enforces fast-forwards for branches by default. To rewrite a ref, opt into force_with_lease with an optional expected_sha. Returns before_sha and after_sha from the push endpoint. Runs detached under git_transfer_timeout_seconds (.iris.toml, default 300s per Git network operation). Poll iris_run_result if a run_id is returned. Errors retain [timeout], [auth_failure], [network_failure], [other_failure]. Verify remote state after a timeout or unknown run_id before retrying.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"task_id":          map[string]any{"type": "string", "description": "Argus task ID identifying the allowlisted source repository."},
+					"source":           map[string]any{"type": "string", "description": "Ref, SHA, or tag in the source repo. Append ^{commit} to peel a tag to its commit."},
+					"destination":      map[string]any{"type": "string", "description": "Full destination ref, such as refs/heads/production, refs/heads/main, or refs/tags/v1.0.0."},
+					"remote":           map[string]any{"type": "string", "description": "Configured Git remote name (default origin)."},
+					"force_with_lease": map[string]any{"type": "boolean", "description": "Allow a rewrite when the destination matches the lease (default false)."},
+					"expected_sha":     map[string]any{"type": "string", "description": "Full expected destination object ID. Requires force_with_lease. When omitted, uses the observed before_sha."},
+					"wait_seconds":     map[string]any{"type": "integer", "minimum": 0, "maximum": 25, "default": 20, "description": "Seconds to wait before returning a run_id for iris_run_result."},
+				},
+				"required": []string{"task_id", "source", "destination"},
 			},
 		},
 		{
@@ -386,11 +404,11 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_run_result",
-			Description: "Poll a run_id from iris_push, iris_fetch, iris_run_checks or iris_run_build. Waits up to wait_seconds (default 20, max 25). Finished runs return the original tool's final response, including classified transfer errors. Check output over 64 KiB is a bounded tail with output_truncated, output_bytes, and log_path for the complete private host log; recognized RSpec summaries and bounded failure excerpts are included. Large check failures remain MCP errors with a second JSON content block carrying result metadata. Unfinished runs return the queued/running handle again; keep polling. Results stay in memory for an hour after completion; full host check logs require manual deletion. An unknown run_id means iris restarted or the run expired: the outcome is unknown, so verify remote state before retrying a push/fetch; re-run checks/builds as needed.",
+			Description: "Poll a run_id from iris_push, iris_push_ref, iris_fetch, iris_run_checks or iris_run_build. Waits up to wait_seconds (default 20, max 25). Finished runs return the original tool's final response, including classified transfer errors. Check output over 64 KiB is a bounded tail with output_truncated, output_bytes, and log_path for the complete private host log; recognized RSpec summaries and bounded failure excerpts are included. Large check failures remain MCP errors with a second JSON content block carrying result metadata. Unfinished runs return the queued/running handle again; keep polling. Results stay in memory for an hour after completion; full host check logs require manual deletion. An unknown run_id means iris restarted or the run expired: the outcome is unknown, so verify remote state before retrying a push/fetch; re-run checks/builds as needed.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"run_id":       map[string]any{"type": "string", "description": "run_id from an iris_push / iris_fetch / iris_run_checks / iris_run_build handle."},
+					"run_id":       map[string]any{"type": "string", "description": "run_id from an iris_push / iris_push_ref / iris_fetch / iris_run_checks / iris_run_build handle."},
 					"wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 25, "default": 20, "description": "(optional) Seconds to wait for the run before returning a run_id handle. Clamped to 0-25 to stay under the 30s MCP call limit."},
 				},
 				"required": []string{"run_id"},
@@ -552,13 +570,14 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_tag",
-			Description: "Create an annotated git tag at the SHA of origin/<default-branch> and push it to origin. Refuses if the tag already exists locally or on origin. Returns the tag SHA.",
+			Description: "Create an annotated git tag at a specified ref or SHA and push it to origin. Target defaults to origin/<default-branch>. Refuses if the tag already exists locally or on origin. Returns the tagged commit SHA.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"task_id": map[string]any{"type": "string", "description": "Argus task ID. Iris resolves the source repo from this."},
 					"tag":     map[string]any{"type": "string", "description": "Tag name to create (required, non-empty)."},
 					"message": map[string]any{"type": "string", "description": "(optional) Annotation message. Defaults to \"Released by iris\" when empty."},
+					"target":  map[string]any{"type": "string", "description": "(optional) Ref or SHA resolving to the commit to tag, default origin/<default-branch>."},
 				},
 				"required": []string{"task_id", "tag"},
 			},

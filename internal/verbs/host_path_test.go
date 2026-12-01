@@ -3,6 +3,7 @@ package verbs
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -20,9 +21,19 @@ func TestHostCommandsFindGoTools(t *testing.T) {
 	client := stubArgus(t, src, wt)
 	home := t.TempDir()
 	bin := filepath.Join(home, "go", "bin")
+	// Give the inherited PATH only the system command this test needs. Some
+	// runners also ship gh in /usr/bin, which would shadow the Go-bin fixture.
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	systemBin := t.TempDir()
+	if err := os.Symlink(git, filepath.Join(systemBin, "git")); err != nil {
+		t.Fatal(err)
+	}
 	writeExecScript(t, filepath.Join(bin, "gotestsum"), "#!/bin/sh\nprintf 'go-tool:%s' \"$IRIS_PATH_MARKER\"\n")
 	t.Setenv("HOME", home)
-	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("PATH", systemBin)
 	t.Setenv("GOBIN", "")
 	t.Setenv("GOPATH", "")
 	t.Setenv("IRIS_PATH_MARKER", "inherited")
@@ -43,7 +54,7 @@ func TestHostCommandsFindGoTools(t *testing.T) {
 		want string
 	}{
 		{"configured build", func() (string, error) {
-			return runBuildBlock(ctx, src, config.BuildBlock{Command: []string{"gotestsum"}, Env: map[string]string{"IRIS_PATH_MARKER": "overlay", "PATH": "/usr/bin:/bin"}}, config.SecretsBlock{})
+			return runBuildBlock(ctx, src, config.BuildBlock{Command: []string{"gotestsum"}, Env: map[string]string{"IRIS_PATH_MARKER": "overlay", "PATH": systemBin}}, config.SecretsBlock{})
 		}, "go-tool:overlay"},
 		{"hook", func() (string, error) {
 			return runHook(ctx, src, config.HookBlock{Command: []string{"gotestsum"}}, 10)
@@ -100,7 +111,7 @@ func TestHostCommandsFindGoTools(t *testing.T) {
 		})
 	}
 	// Prove the fixture didn't silently modify the parent process PATH.
-	if os.Getenv("PATH") != "/usr/bin:/bin" {
+	if os.Getenv("PATH") != systemBin {
 		t.Fatal("parent PATH changed")
 	}
 }

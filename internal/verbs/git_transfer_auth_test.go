@@ -193,7 +193,7 @@ func TestGitTransferAuth_RealHelperAndURLRewrite(t *testing.T) {
 	const fakeToken = "FAKE_HELPER_TEST_VALUE"
 	resolve := func(context.Context, config.SecretsBlock, string) (string, bool) { return fakeToken, true }
 	for _, op := range []string{"push", "fetch"} {
-		cmd, _, err := gitTransferCommand(context.Background(), dir, []string{op, "origin"}, resolve)
+		cmd, _, err := gitTransferCommand(context.Background(), dir, []string{op, "origin"}, resolve, gitTransferOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +207,7 @@ func TestGitTransferAuth_RealHelperAndURLRewrite(t *testing.T) {
 			t.Fatalf("rewrite failed (%s): %v", op, err)
 		}
 	}
-	cmd, _, err := gitTransferCommand(context.Background(), dir, []string{"fetch", "origin"}, resolve)
+	cmd, _, err := gitTransferCommand(context.Background(), dir, []string{"fetch", "origin"}, resolve, gitTransferOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,5 +219,28 @@ func TestGitTransferAuth_RealHelperAndURLRewrite(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "username=x-access-token\n") || !strings.Contains(string(out), "password="+fakeToken+"\n") {
 		t.Fatal("helper did not supply credentials")
+	}
+}
+
+func TestGitTransferAuth_ObservePushEndpoint(t *testing.T) {
+	dir := authFixture(t, "op://test/item/token")
+	g := gitRunner(t)
+	remote := "ssh://git@github.com/acme/repo.git"
+	g(dir, "remote", "set-url", "--push", "origin", remote)
+	resolve := func(context.Context, config.SecretsBlock, string) (string, bool) { return "FAKE", true }
+	args := []string{"ls-remote", "--refs", "--", remote, "refs/heads/production"}
+	opts := gitTransferOptions{readPushRemote: "origin"}
+	cmd, _, err := gitTransferCommand(context.Background(), dir, args, resolve, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(cmd.Args[len(cmd.Args)-len(args):], " ")
+	if got != "ls-remote --refs -- https://github.com/acme/repo.git refs/heads/production" {
+		t.Fatalf("unexpected endpoint read: %s", got)
+	}
+
+	g(dir, "remote", "set-url", "--push", "origin", "git@github.com:other/repo.git")
+	if _, _, err := gitTransferCommand(context.Background(), dir, args, resolve, opts); err == nil {
+		t.Fatal("token authentication accepted a different push repository")
 	}
 }

@@ -183,14 +183,33 @@ func gitTransferTimeout(sourceRepo string) time.Duration {
 // docs' recommended pattern) or, via classifyGitFailure, an auth/network/
 // other failure.
 func runGitTransfer(ctx context.Context, dir string, timeout time.Duration, args ...string) (string, error) {
-	return runGitTransferWith(ctx, dir, timeout, secrets.ResolveSource, func(cmd *exec.Cmd) ([]byte, error) { return cmd.CombinedOutput() }, args...)
+	return runGitTransferWith(ctx, dir, timeout, secrets.ResolveSource, (*exec.Cmd).CombinedOutput, args...)
+}
+
+func runGitPushEndpointRead(ctx context.Context, dir string, timeout time.Duration, remote, endpoint, ref string) (string, error) {
+	return runGitTransferWithOptions(ctx, dir, timeout, secrets.ResolveSource, (*exec.Cmd).CombinedOutput,
+		gitTransferOptions{readPushRemote: remote}, "ls-remote", "--refs", "--", endpoint, ref)
+}
+
+func runGitSingleRefPush(ctx context.Context, dir string, timeout time.Duration, args ...string) (string, error) {
+	return runGitTransferWithOptions(ctx, dir, timeout, secrets.ResolveSource, (*exec.Cmd).CombinedOutput,
+		gitTransferOptions{disableMirror: true}, args...)
+}
+
+type gitTransferOptions struct {
+	readPushRemote string
+	disableMirror  bool
 }
 
 func runGitTransferWith(ctx context.Context, dir string, timeout time.Duration, resolve tokenResolver, execute transferExecutor, args ...string) (string, error) {
+	return runGitTransferWithOptions(ctx, dir, timeout, resolve, execute, gitTransferOptions{}, args...)
+}
+
+func runGitTransferWithOptions(ctx context.Context, dir string, timeout time.Duration, resolve tokenResolver, execute transferExecutor, opts gitTransferOptions, args ...string) (string, error) {
 	transferCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 
-	cmd, redact, err := gitTransferCommand(transferCtx, dir, args, resolve)
+	cmd, redact, err := gitTransferCommand(transferCtx, dir, args, resolve, opts)
 	if err != nil {
 		if transferCtx.Err() == context.DeadlineExceeded {
 			op := ""
@@ -214,7 +233,12 @@ func runGitTransferWith(ctx context.Context, dir string, timeout time.Duration, 
 	}
 	// Do not stringify exec.Cmd (which includes Env), and sanitize even an
 	// executor error before exposing it. Real exec errors contain no token.
-	wrapped := fmt.Errorf("git %s: %s: %s", strings.Join(args, " "), redact(runErr.Error()), strings.TrimSpace(out))
+	command := strings.Join(args, " ")
+	if opts.readPushRemote != "" {
+		command = "ls-remote for " + opts.readPushRemote
+		out = strings.ReplaceAll(out, args[3], "[push endpoint]")
+	}
+	wrapped := fmt.Errorf("git %s: %s: %s", command, redact(runErr.Error()), strings.TrimSpace(out))
 
 	if transferCtx.Err() == context.DeadlineExceeded {
 		return out, &GitTransferError{Op: op, Reason: GitTransferTimeout, Timeout: timeout, Err: wrapped}

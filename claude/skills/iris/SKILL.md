@@ -45,7 +45,8 @@ All tools are registered as `mcp__argus__<name>`. Names below omit the prefix. U
 
 ### Ship (get your branch into the default branch / origin)
 
-- **`iris_push`** — push the task's `argus/*` branch to `origin` (force-with-lease). Use whenever you'd reach for `git push`. Refuses the default branch. Pass `remote` to push to a different **configured** remote (a name, never a URL) — e.g. `remote="upstream"` to push the branch to an upstream you have write access to so its CI runs (see the cross-fork note below). Runs under iris's own timeout (`git_transfer_timeout_seconds` in `.iris.toml`, default 300s), not your request's — a large or far-diverged push isn't killed just because you stopped waiting. A failure names its kind: `[timeout]` means iris's own deadline fired (check `iris_fetch`/`iris_status` before assuming success or failure — don't blindly retry); `[auth_failure]`/`[network_failure]` mean fix credentials/connectivity before retrying; `[other_failure]` is everything else (e.g. non-fast-forward).
+- **`iris_push`** — publish the task's `argus/*` branch. Pass a configured `remote` name to override `origin`. Use `remote="upstream"` when opening a same-repo PR upstream for CI. Use `iris_push_ref` when you need an explicit source and destination or are updating the default branch.
+- **`iris_push_ref`** — push a `source` ref, SHA, or tag to a full `destination` such as `refs/heads/production`, `refs/heads/main`, or `refs/tags/v1.63.0`. Append `^{commit}` to a tag to push its commit. The `remote` must be a configured name and defaults to `origin`. Branch updates require a fast-forward by default. To rewrite a ref, pass `force_with_lease=true` and optionally pin the destination's current SHA with `expected_sha`. Without an explicit SHA, Iris leases against its observed `before_sha`. The result includes `before_sha` and `after_sha` from the push endpoint. Both push tools use `git_transfer_timeout_seconds` (default 300s) and return a handle if they outlast `wait_seconds`. Poll `iris_run_result` for the result. Verify remote state after `[timeout]` or an unknown run ID, fix credentials or connectivity for `[auth_failure]` or `[network_failure]`, and check Git's rejection for `[other_failure]`.
 - **`iris_merge_to_master`** — merge the task's branch into the source repo's default branch (master/main) under lock. Does **not** delete the branch or worktree. Pass `dry_run: true` to preview (`would_succeed`, `files_changed`, `conflicts`) without committing.
 - **`iris_merge_to_branch`** — merge (not cherry-pick) an arbitrary `source_ref` (branch, tag, or SHA) into an arbitrary long-lived, non-default `target_branch`, then push it. Runs in a scratch `git worktree`, so the source repo's currently checked-out branch and working tree are never touched. Use this for integration/staging branches that repeatedly absorb whole feature branches — `iris_merge_to_master` is only for the default branch, and `iris_cherry_pick` is for a single commit. Pass `dry_run: true` to preview the same way as `iris_merge_to_master`; `no_ff` (default true) and `message` are optional.
 - **`iris_complete_task`** — the composite ship-it: merge → push default branch → delete remote task branch → mark the argus task complete → archive. Each sub-step is a checkpoint; a partial failure returns checkpoints reached so a retry resumes. Use this when you're done and want one call to finish everything.
@@ -68,7 +69,7 @@ All tools are registered as `mcp__argus__<name>`. Names below omit the prefix. U
 - **`iris_checkout`** — switch the source repo to a branch. `force=false` (default) propagates git's refusal on a dirty tree; `force=true` aborts any in-progress merge/cherry-pick/rebase and discards changes first — the recovery path for a stuck source repo. **Dogfood host:** if the host is on `dogfood_branch` and another task holds the dogfood lease, switching away is refused (names the holder) unless `lease_override=true` (warns first, notifies the holder).
 - **`iris_cherry_pick`** — checkout `target_branch` then cherry-pick `commit` under lock; aborts cleanly on conflict (returns conflict paths, leaves a clean tree). Refuses the default branch as target — use `iris_merge_to_master` for that. Same dogfood-lease gate as `iris_checkout` when the target is `dogfood_branch` or the host is on it; `lease_override=true` bypasses it.
 - **`iris_branch_delete_remote`** — delete a remote branch via `git push origin :<branch>`. Refuses the default branch. Returns the prior remote SHA.
-- **`iris_tag`** — create an annotated tag at `origin/<default-branch>` and push it (`tag` name, optional `message`). Refuses if the tag already exists.
+- **`iris_tag`** — create and push an annotated tag to `origin`. Pass the required `tag` name and optionally a `target` commit ref or SHA and annotation `message`. The target defaults to `origin/<default-branch>`. The tool refuses an existing tag.
 
 ### Build & checks
 
@@ -151,10 +152,10 @@ These `Bash` calls will fail or do the wrong thing inside the sandbox because th
 
 | You're about to run… | Why it fails here | Use instead |
 | --- | --- | --- |
-| `git push` / `git push -u origin …` | no host creds / network to `origin` | `iris_push` |
+| `git push` / `git push <remote> <source>:<dest>` | host credentials or network needed | `iris_push` for task branches, `iris_push_ref` for explicit refs |
 | `gh pr create` / `gh pr merge` / `gh pr view` / `gh pr comment` | host `gh` auth lives outside the sandbox | `iris_gh_pr_create` / `iris_gh_pr_merge` / `iris_gh_pr_view` / `iris_gh_pr_comment` |
 | `git checkout master && git merge argus/…` | the default branch + canonical repo aren't your worktree's to move | `iris_merge_to_master` |
-| `git tag vX && git push --tags` | tagging+push targets `origin` | `iris_tag` |
+| `git tag -a vX <commit>` and push that tag | tagging and push target `origin` | `iris_tag(target=<commit>)` |
 | `git push origin :old-branch` | remote-branch delete needs `origin` | `iris_branch_delete_remote` |
 | editing the *source repo's* checkout directly | it's not mounted in your sandbox | `iris_checkout` / `iris_branch_create` / `iris_cherry_pick` |
 

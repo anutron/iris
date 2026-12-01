@@ -29,6 +29,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(newMergeToMasterCmd())
 	root.AddCommand(newMergeToBranchCmd())
 	root.AddCommand(newPushCmd())
+	root.AddCommand(newPushRefCmd())
 	root.AddCommand(newGHPRCreateCmd())
 	root.AddCommand(newGHPRMergeCmd())
 	root.AddCommand(newGHPRViewCmd())

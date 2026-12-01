@@ -13,6 +13,7 @@ type tagInput struct {
 	TaskID  string `json:"task_id"`
 	Tag     string `json:"tag"`
 	Message string `json:"message,omitempty"`
+	Target  string `json:"target,omitempty"`
 }
 
 // NewTagHandler returns a Handler that decodes the envelope input and
@@ -33,7 +34,7 @@ func NewTagHandler(client *argus.Client) Handler {
 		}
 
 		result, err := verbs.Tag(ctx, verbs.TagInput{
-			Client: client, TaskID: in.TaskID, Tag: in.Tag, Message: in.Message,
+			Client: client, TaskID: in.TaskID, Tag: in.Tag, Message: in.Message, Target: in.Target,
 		})
 		if err != nil {
 			return ErrorResponse(fmt.Sprintf("iris:tag: %v", err))
