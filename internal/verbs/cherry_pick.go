@@ -81,11 +81,16 @@ func CherryPick(ctx context.Context, in CherryPickInput) (*CherryPickResult, err
 		return nil, fmt.Errorf("commit %q does not resolve", in.Commit)
 	}
 
+	signingEnv, err := hostCommitEnv(ctx, in.TaskID, "cherry-pick", true)
+	if err != nil {
+		return nil, err
+	}
+
 	if out, err := runGit(ctx, resolved.SourceRepo, "checkout", in.TargetBranch); err != nil {
 		return nil, fmt.Errorf("checkout %s: %w; log:\n%s", in.TargetBranch, err, out)
 	}
 
-	if out, err := runGit(ctx, resolved.SourceRepo, "cherry-pick", in.Commit); err != nil {
+	if out, err := runGitWithEnv(ctx, signingEnv, resolved.SourceRepo, "cherry-pick", in.Commit); err != nil {
 		conflicts := listGitPaths(ctx, resolved.SourceRepo, "diff", "--name-only", "--diff-filter=U")
 		if _, abortErr := runGit(ctx, resolved.SourceRepo, "cherry-pick", "--abort"); abortErr != nil {
 			return nil, fmt.Errorf("cherry-pick %s failed and abort failed: %w (abort: %v); log:\n%s",

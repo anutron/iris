@@ -98,21 +98,7 @@ func resolve(ctx context.Context, sc config.SecretsBlock, source string) (string
 	}
 	memoMu.Unlock()
 
-	scheme, rest := splitSecretScheme(source)
-	var (
-		v  string
-		ok bool
-	)
-	switch scheme {
-	case "env":
-		v, ok = envSchemeResolve(rest)
-	case "keychain":
-		v, ok = keychainSchemeResolve(ctx, rest)
-	case "op":
-		v, ok = opSchemeResolve(ctx, sc, rest)
-	default:
-		return "", false
-	}
+	v, ok := ResolveUncached(ctx, sc, source)
 	if !ok {
 		return "", false
 	}
@@ -121,6 +107,22 @@ func resolve(ctx context.Context, sc config.SecretsBlock, source string) (string
 	memo[source] = v
 	memoMu.Unlock()
 	return v, true
+}
+
+// ResolveUncached reads a source fresh while retaining the resolver's usual
+// bootstrap memoization. Use this for values that can rotate at the same ref.
+func ResolveUncached(ctx context.Context, sc config.SecretsBlock, source string) (string, bool) {
+	scheme, rest := splitSecretScheme(source)
+	switch scheme {
+	case "env":
+		return envSchemeResolve(rest)
+	case "keychain":
+		return keychainSchemeResolve(ctx, rest)
+	case "op":
+		return opSchemeResolve(ctx, sc, rest)
+	default:
+		return "", false
+	}
 }
 
 // ResolveSource resolves one descriptor using the same registry and
@@ -178,7 +180,7 @@ func opSchemeResolve(ctx context.Context, sc config.SecretsBlock, rest string) (
 		return "", false
 	}
 	bootstrap, ok := resolve(ctx, sc, sc.Op.BootstrapSource)
-	if !ok {
+	if !ok || strings.TrimSpace(bootstrap) == "" {
 		return "", false
 	}
 

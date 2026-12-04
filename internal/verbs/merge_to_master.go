@@ -124,6 +124,10 @@ func MergeToMaster(ctx context.Context, client *argus.Client, taskID string, opt
 // default -> delete remote branch without the sub-step releasing between
 // each git op.
 func mergeToMasterLocked(ctx context.Context, resolved *ResolvedRepo, defaultBranch string, opts MergeOptions) (*MergeResult, error) {
+	signingEnv, err := hostCommitEnv(ctx, resolved.Task.ID, "merge into "+defaultBranch, opts.NoFF)
+	if err != nil {
+		return nil, err
+	}
 	// Deferred cleanup: if the caller's context is cancelled mid-merge,
 	// the git process gets killed and MERGE_HEAD may persist. Best-effort
 	// abort with a fresh short context so the source repo lands clean
@@ -178,7 +182,7 @@ func mergeToMasterLocked(ctx context.Context, resolved *ResolvedRepo, defaultBra
 	mergeArgs = append(mergeArgs, resolved.Branch)
 
 	mergeStarted = true
-	if out, err := runGit(ctx, resolved.SourceRepo, mergeArgs...); err != nil {
+	if out, err := runGitWithEnv(ctx, signingEnv, resolved.SourceRepo, mergeArgs...); err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, fmt.Errorf("merge cancelled: %w", ctx.Err())
 		}
