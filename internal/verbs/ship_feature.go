@@ -270,11 +270,13 @@ func ShipFeature(ctx context.Context, client *argus.Client, taskID string, opts 
 	}
 
 	// Post-ship dogfood re-compose: drop the just-shipped feature from the
-	// manifest and replay the rest against the freshly-fetched base. The merge
-	// already landed, so a conflict or infrastructure error never fails the
-	// ship — it surfaces as Recompose state or a structured warning so the
-	// agent can drive resolution.
+	// manifest and replay the rest against the freshly-fetched base. Conflicts
+	// and general infrastructure errors remain advisory. A signing failure
+	// fails the operation and reports that the PR already landed.
 	recompose, warn, rerr := recomposeAfterShip(ctx, client, taskID, target, opts.Branch)
+	if errors.Is(rerr, errAgentSigning) {
+		return result, fmt.Errorf("PR %s merged, but dogfood replay failed: %w", pr.URL, rerr)
+	}
 	if rerr != nil {
 		result.Warnings = append(result.Warnings, Warning{
 			Code:    "recompose_error",
@@ -566,7 +568,7 @@ func recomposeAfterShip(ctx context.Context, client *argus.Client, taskID string
 
 	// Build the new dogfood SHA in a throwaway worktree so the source repo's
 	// own checkout is undisturbed.
-	newTip, conflict, err := replayLayered(ctx, target.SourceRepo, newBaseSHA, remaining)
+	newTip, conflict, err := replayLayered(ctx, target.SourceRepo, taskID, newBaseSHA, remaining)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -622,7 +624,11 @@ func recomposeAfterShip(ctx context.Context, client *argus.Client, taskID string
 // worktree is always removed.
 //
 // An empty layered list yields baseSHA itself (dogfood becomes plain new base).
-func replayLayered(ctx context.Context, sourceRepo, baseSHA string, layered []LayeredEntry) (string, *RecomposeConflict, error) {
+func replayLayered(ctx context.Context, sourceRepo, taskID, baseSHA string, layered []LayeredEntry) (string, *RecomposeConflict, error) {
+	signingEnv, err := hostCommitEnv(ctx, taskID, "dogfood replay cherry-pick", len(layered) > 0)
+	if err != nil {
+		return "", nil, err
+	}
 	parent, err := os.MkdirTemp("", "iris-recompose-")
 	if err != nil {
 		return "", nil, fmt.Errorf("create scratch dir: %w", err)
@@ -645,9 +651,17 @@ func replayLayered(ctx context.Context, sourceRepo, baseSHA string, layered []La
 		if strings.HasPrefix(e.SHA, "-") {
 			return "", nil, fmt.Errorf("invalid sha %q for layered entry %q (must not begin with '-')", e.SHA, e.Name)
 		}
-		if out, err := runGit(ctx, scratch, "cherry-pick", e.SHA); err != nil {
+		if out, err := runGitWithEnv(ctx, signingEnv, scratch, "cherry-pick", e.SHA); err != nil {
 			conflicts := listGitPaths(ctx, scratch, "diff", "--name-only", "--diff-filter=U")
 			_, _ = runGit(ctx, scratch, "cherry-pick", "--abort")
+			// The helper reports daemon and key failures. Git versions
+			// differ in the errors they use when SSH signing prevents a
+			// commit object from being written.
+			if signingEnv != nil && (strings.Contains(out, "argus: agent commit signing failed:") ||
+				strings.Contains(out, "error: gpg failed to sign the data") ||
+				strings.Contains(out, "error: failed to write commit object")) {
+				return "", nil, fmt.Errorf("dogfood replay cherry-pick %s (%s): %w: %w", e.Name, e.SHA, errAgentSigning, err)
+			}
 			msg := strings.TrimSpace(out)
 			if len(conflicts) > 0 {
 				msg = fmt.Sprintf("%s (conflicts: %s)", msg, strings.Join(conflicts, ", "))

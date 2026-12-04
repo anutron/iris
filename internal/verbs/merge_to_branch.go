@@ -155,6 +155,10 @@ func setupScratchWorktree(ctx context.Context, sourceRepo, targetBranch string) 
 // mergeToBranchLocked performs the merge + push sequence assuming the
 // caller already holds lockSourceRepo(resolved.SourceRepo).
 func mergeToBranchLocked(ctx context.Context, resolved *ResolvedRepo, targetBranch, sourceRef string, opts MergeOptions) (*MergeToBranchResult, error) {
+	signingEnv, err := hostCommitEnv(ctx, resolved.Task.ID, "merge into "+targetBranch, opts.NoFF)
+	if err != nil {
+		return nil, err
+	}
 	worktreePath, cleanup, err := setupScratchWorktree(ctx, resolved.SourceRepo, targetBranch)
 	if err != nil {
 		return nil, err
@@ -195,7 +199,7 @@ func mergeToBranchLocked(ctx context.Context, resolved *ResolvedRepo, targetBran
 	mergeArgs = append(mergeArgs, sourceRef)
 
 	mergeStarted = true
-	if out, err := runGit(ctx, worktreePath, mergeArgs...); err != nil {
+	if out, err := runGitWithEnv(ctx, signingEnv, worktreePath, mergeArgs...); err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, fmt.Errorf("merge cancelled: %w", ctx.Err())
 		}

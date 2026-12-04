@@ -156,8 +156,12 @@ func DefaultBranch(ctx context.Context, sourceRepo string) (string, error) {
 
 // runGit runs `git -C <dir> <args>` and returns combined stdout+stderr.
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
+	return runGitWithEnv(ctx, nil, dir, args...)
+}
+
+func runGitWithEnv(ctx context.Context, env []string, dir string, args ...string) (string, error) {
 	full := append([]string{"-C", dir}, args...)
-	cmd := hostexec.CommandContext(ctx, nil, "git", full...)
+	cmd := hostexec.CommandContext(ctx, env, "git", full...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(out), fmt.Errorf("git %s: %w: %s", strings.Join(full, " "), err, strings.TrimSpace(string(out)))

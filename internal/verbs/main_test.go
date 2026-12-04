@@ -7,7 +7,7 @@ import (
 )
 
 // TestMain installs a throwaway, hermetic global git config for the whole
-// verbs test binary and disables git's fsync.
+// verbs test binary, isolates host Argus config, and disables git's fsync.
 //
 // The suite forks git thousands of times: every fixture builds a repo from
 // scratch (init/clone/commit/push/worktree) and the verbs under test run
@@ -50,6 +50,9 @@ func runTests(m *testing.M) int {
 
 	os.Setenv("GIT_CONFIG_GLOBAL", cfg)
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	os.Setenv("HOME", dir)
+	os.Unsetenv("GIT_CONFIG_COUNT")
+	os.Unsetenv("GIT_CONFIG_PARAMETERS")
 
 	return m.Run()
 }
