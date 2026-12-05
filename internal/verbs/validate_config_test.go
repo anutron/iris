@@ -553,3 +553,47 @@ func TestValidateConfig_DogfoodLeaseInSharedWarns(t *testing.T) {
 		t.Fatalf("warnings = %+v", res.Warnings)
 	}
 }
+
+func TestValidateConfig_DeployTableAccepted(t *testing.T) {
+	src, client := validateFixture(t, `schema_version = 1
+[build]
+command = ["true"]
+[restart]
+mechanism = "none"
+[deploy]
+pre = ["scripts/d.sh", "backup", "--yes"]
+post = ["scripts/d.sh", "verify"]
+rollback = ["scripts/d.sh", "rollback", "--yes"]
+timeout_seconds = 300
+`)
+	res, err := ValidateConfig(context.Background(), client, ValidateConfigInput{Path: src})
+	if err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if !res.Valid || res.Resolved == nil || res.Resolved.Deploy == nil || len(res.Resolved.Deploy.Pre) != 3 {
+		t.Fatalf("valid=%v errors=%+v resolved=%+v", res.Valid, res.Errors, res.Resolved)
+	}
+}
+
+func TestValidateConfig_DeployTableRejectsBadHook(t *testing.T) {
+	src, client := validateFixture(t, `schema_version = 1
+[build]
+command = ["true"]
+[restart]
+mechanism = "none"
+[deploy]
+pre = []
+timeout_seconds = -5
+`)
+	res, err := ValidateConfig(context.Background(), client, ValidateConfigInput{Path: src})
+	if err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	fields := map[string]bool{}
+	for _, e := range res.Errors {
+		fields[e.Field] = true
+	}
+	if res.Valid || !fields["deploy.pre"] || !fields["deploy.timeout_seconds"] {
+		t.Fatalf("valid=%v errors=%+v", res.Valid, res.Errors)
+	}
+}

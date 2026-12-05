@@ -755,3 +755,28 @@ SECRET_TARGET = "env://IRIS_PUBLISH_TEST_SECRET"
 		t.Fatalf("expected resolved secret in RestartOutput, got: %q", result.RestartOutput)
 	}
 }
+
+func TestPublish_DeployHooksRollBackOnPostFailure(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	toml := deployToml(log, "echo build >> "+log, "echo restart >> "+log,
+		"echo pre >> "+log, "echo post >> "+log+"; exit 1", "echo rollback >> "+log, "")
+	_, _, client := publishFixture(t, "deploy-post-fail", toml)
+	result, err := Publish(context.Background(), client, PublishInput{TaskID: "task-deploy-post-fail", Caller: "test"})
+	if err == nil {
+		t.Fatal("publish must fail when post failed")
+	}
+	if got := readLog(t, log); got != "pre\nbuild\nrestart\npost\nrollback" {
+		t.Fatalf("order = %q", got)
+	}
+	if result == nil || result.Deploy == nil || result.Deploy.Status != DeployRolledBack {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestPublish_NoDeployTableOmitsReport(t *testing.T) {
+	_, _, client := publishFixture(t, "no-deploy", "")
+	result, err := Publish(context.Background(), client, PublishInput{TaskID: "task-no-deploy", Caller: "test"})
+	if err != nil || result.Deploy != nil {
+		t.Fatalf("err=%v deploy=%+v", err, result.Deploy)
+	}
+}

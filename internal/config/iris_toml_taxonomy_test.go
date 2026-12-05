@@ -38,6 +38,7 @@ func TestFieldKind_ExpectedShared(t *testing.T) {
 		"schema_version",
 		"default_branch",
 		"dogfood_ready",
+		"deploy",
 		"build",
 		"restart",
 		"pre_flight",
@@ -109,6 +110,7 @@ func TestSharedFields_MatchesExpectedSet(t *testing.T) {
 	want := []string{
 		"build",
 		"default_branch",
+		"deploy",
 		"dogfood_ready",
 		"git_transfer_timeout_seconds",
 		"post_merge",
