@@ -3,7 +3,6 @@
 ## Purpose
 
 Publishes a worktree's HEAD to a managed system's source repo branch, then builds and restarts the system, with pre-flight refusals and an audit log.
-
 ## Requirements
 ### Requirement: `iris:publish` verb
 
@@ -218,4 +217,19 @@ implementations.
 - **WHEN** `iris:publish` runs
 - **THEN** the publish proceeds (subject to its own existing success/failure semantics), with that
   target variable left unset and a warning logged naming the variable and its source descriptor
+
+### Requirement: Deploy hooks with automatic rollback
+
+`iris:publish` SHALL run the worktree's `[deploy]` hooks (`pre`, `post`, `rollback`) around its build and restart with the same semantics, environment (`IRIS_DEPLOY_DIR`, `IRIS_DEPLOY_ID`, `IRIS_DEPLOY_SHA` = the published SHA), timeout, logging and result reporting as `iris:reload`, with the source repo as working directory. Without a `[deploy]` hook the result and behavior are unchanged.
+
+#### Scenario: Post failure rolls back and publish fails
+
+- **GIVEN** `[deploy]` declares `pre`, `post` and `rollback`, and `post` exits non-zero
+- **WHEN** `iris:publish` runs
+- **THEN** `pre`, build, restart, `post`, `rollback` run in that order, publish returns an error, and the result carries a `deploy` report with status `rolled_back`
+
+#### Scenario: No deploy table
+
+- **WHEN** `.iris.toml` has no `[deploy]` hooks
+- **THEN** the publish result has no `deploy` field
 

@@ -38,6 +38,7 @@ but emits a warning:
 | `[dogfood_ready]` | shared → `.iris.toml` | readiness ports and/or HTTP(S) URLs after restart; timeout_seconds default 120, interval_seconds default 1 |
 | `[verify]` | shared → `.iris.toml` | optional health check after a cross-reload |
 | `[post_merge]` | shared → `.iris.toml` | optional hook run after `merge_to_master` commits |
+| `[deploy]` | shared → `.iris.toml` | optional `pre`/`post`/`rollback` argv hooks around build+restart (backup, health check, auto-rollback) |
 | `git_transfer_timeout_seconds` | shared → `.iris.toml` | how long a single `push`/`fetch` git transfer runs under iris's own deadline before giving up (default 300, non-negative) |
 | `dogfood_branch` | local → `.iris.local.toml` | the branch your dogfood/ship loop resets; must differ from `default_branch` |
 | `ship_ci_timeout_seconds` | local → `.iris.local.toml` | how long `ship_feature` waits on CI (default 600, non-negative) |
@@ -138,6 +139,23 @@ command = ["script/notify-merge"]
 
 A non-zero hook exit fails the operation and the captured output comes back in the
 verb result, so you see why.
+
+## Deploy hooks with rollback — `[deploy]`
+
+```toml
+[deploy]
+pre = ["scripts/deploy.sh", "backup", "--yes"]       # before [build]; non-zero aborts, nothing changed
+post = ["scripts/deploy.sh", "verify"]               # after [restart]; non-zero = failed deploy
+rollback = ["scripts/deploy.sh", "rollback", "--yes"] # only if post fails, or build/restart fails after pre
+timeout_seconds = 300                                # per hook, optional
+```
+
+Argv arrays (no shell), cwd = the checkout being deployed. Hooks get `IRIS_DEPLOY_DIR`
+(absolute, writable, kept after the deploy: write the backup there, restore from it),
+`IRIS_DEPLOY_ID`, `IRIS_DEPLOY_SHA`. A deploy whose `post` failed is reported failed even
+when rollback succeeded ("rolled back"); the result's `deploy` object has each hook's
+status, exit code, last 20 output lines and duration. Rollback runs once and must restore
+the service itself. Self-reload skips `post`.
 
 ## Worked examples
 

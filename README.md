@@ -203,7 +203,31 @@ Optional:
 - `[build] timeout_seconds`, `working_directory`, `env` — knobs for the build step.
 - `[pre_flight] command = [...]` — runs after iris's built-in pre-flight refusals, before pull. Non-zero exit aborts.
 - `[verify] command = [...]` — runs after restart (cross-reload only). Non-zero exit reports failure but does NOT roll back.
+- `[deploy]` — optional before/after hooks with automatic rollback around the build+restart of `iris:reload`, `iris:publish` and `iris:set_dogfood`/`iris:dogfood_deploy`. See "Deploy hooks and rollback" below.
 - `[post_merge] command = [...]` — runs after a successful `iris:merge_to_master` (or the merge step of `iris:complete_task`). Same `HookBlock` shape as `[pre_flight]` / `[verify]`: optional `working_directory` (relative to the source repo) and `timeout_seconds` (default 60). Iris exports `IRIS_TASK_ID`, `IRIS_TASK_BRANCH`, `IRIS_SOURCE_REPO`, `IRIS_DEFAULT_BRANCH`, `IRIS_MERGE_SHA` to the command's environment. Non-zero exit and timeouts are captured into the result but do NOT roll back the merge (the hook is informational).
+
+### Deploy hooks and rollback
+
+```toml
+[deploy]
+pre = ["scripts/deploy-takk-board.sh", "backup", "--yes"]        # before [build]; non-zero aborts, nothing changed
+post = ["scripts/deploy-takk-board.sh", "verify"]                # after [restart]; non-zero = failed deploy
+rollback = ["scripts/deploy-takk-board.sh", "rollback", "--yes"] # only when post fails (or build/restart fails after pre succeeded)
+timeout_seconds = 300                                            # per hook, optional (default 300)
+```
+
+All keys are optional; with no `[deploy]` hook declared, deploys behave exactly as before. Commands are argv arrays (no shell) run with the checkout being deployed as the working directory (the repo root at the SHA being built).
+
+Every hook gets `IRIS_DEPLOY_DIR` (absolute, writable, created per deploy under `~/.iris/deploys/<id>/` and never deleted by iris), `IRIS_DEPLOY_ID` and `IRIS_DEPLOY_SHA`, so `pre` can write a backup into the directory and `rollback` can restore it.
+
+- `pre` failure aborts before the build; nothing is rolled back because nothing changed.
+- `post` runs right after the restart (before the separate `[verify]` hook). If it fails, `rollback` runs once in the same checkout and the deploy **still reports failure** (the error says it was rolled back).
+- Build or restart failure after `pre` also runs `rollback`.
+- A failing `rollback` is not retried; the error says `ROLLBACK ALSO FAILED` and names the deploy directory.
+- `rollback` is responsible for restoring the service (e.g. restoring data and restarting the launchagent); iris only runs it.
+- Self-reload (iris's own `exit_code` restart) cannot run `post` because the restart happens after the response is flushed; it is skipped with a warning.
+
+The tool result carries a `deploy` object: `id`, `dir`, `sha`, `status` (`ok`, `pre_failed`, `failed`, `rolled_back`, `rollback_failed`) and, per hook (`pre`, `post`, `rollback`), `status` (`ok`/`failed`/`skipped`), `exit_code`, `duration_ms` and the last 20 lines of `output`. Every hook run is also logged and stored in the audit entry. `iris_validate_config` checks the table.
 
 ### Restart mechanisms
 
@@ -262,6 +286,7 @@ Field taxonomy:
 | `[pre_flight]` | `.iris.toml` | Project-wide pre-pull guard. |
 | `[verify]` | `.iris.toml` | Project-wide post-restart check. |
 | `[post_merge]` | `.iris.toml` | Project-wide post-merge hook. |
+| `[deploy]` | `.iris.toml` | Project-wide backup/verify/rollback hooks around build+restart. |
 | `git_transfer_timeout_seconds` | `.iris.toml` | A property of the repo/remote (size, network characteristics), not the developer — same for every developer and agent pushing/fetching. |
 | `dogfood_branch` | `.iris.local.toml` | Each developer composes onto their own branch (or opts out entirely). |
 | `ship_ci_timeout_seconds` | `.iris.local.toml` | Personal patience threshold for `ship_feature --via pr-auto`. |

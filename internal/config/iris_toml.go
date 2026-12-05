@@ -81,6 +81,69 @@ type IrisToml struct {
 	Secrets                   SecretsBlock       `toml:"secrets"                 json:"secrets,omitempty"                kind:"local"`
 	DogfoodLease              *DogfoodLeaseBlock `toml:"dogfood_lease"     json:"dogfood_lease,omitempty"          kind:"local"`
 	DogfoodReady              *DogfoodReadyBlock `toml:"dogfood_ready" json:"dogfood_ready,omitempty" kind:"shared"`
+	Deploy                    *DeployBlock       `toml:"deploy"                  json:"deploy,omitempty"                kind:"shared"`
+}
+
+// DefaultDeployHookTimeoutSeconds is the default per-hook timeout for the
+// `[deploy]` pre/post/rollback hooks.
+const DefaultDeployHookTimeoutSeconds = 300
+
+// DeployBlock declares optional before/after deploy hooks with rollback for
+// the managed-system deploy (reload / publish / set_dogfood). Every key is
+// optional; every command is an argv array run without a shell.
+//
+//   - pre runs before [build]; non-zero aborts the deploy, nothing changed.
+//   - post runs after [restart]; non-zero marks the deploy failed.
+//   - rollback runs only when post fails, or when build/restart fails after
+//     pre succeeded.
+type DeployBlock struct {
+	Pre            []string `toml:"pre"             json:"pre,omitempty"`
+	Post           []string `toml:"post"            json:"post,omitempty"`
+	Rollback       []string `toml:"rollback"        json:"rollback,omitempty"`
+	TimeoutSeconds int      `toml:"timeout_seconds" json:"timeout_seconds,omitempty"`
+}
+
+// Configured reports whether at least one hook command is declared.
+func (d *DeployBlock) Configured() bool {
+	return d != nil && (len(d.Pre) > 0 || len(d.Post) > 0 || len(d.Rollback) > 0)
+}
+
+// ResolvedTimeoutSeconds returns the per-hook timeout, defaulting to 300.
+func (d *DeployBlock) ResolvedTimeoutSeconds() int {
+	if d == nil || d.TimeoutSeconds == 0 {
+		return DefaultDeployHookTimeoutSeconds
+	}
+	return d.TimeoutSeconds
+}
+
+func (d *DeployBlock) validate() []ValidationError {
+	if d == nil {
+		return nil
+	}
+	var errs []ValidationError
+	for _, h := range []struct {
+		name string
+		argv []string
+	}{{"pre", d.Pre}, {"post", d.Post}, {"rollback", d.Rollback}} {
+		if h.argv == nil {
+			continue
+		}
+		if len(h.argv) == 0 || strings.TrimSpace(h.argv[0]) == "" {
+			errs = append(errs, ValidationError{
+				Field:   "deploy." + h.name,
+				Message: "must be a non-empty argv array with a non-empty executable",
+				Hint:    fmt.Sprintf(`set deploy.%s = ["scripts/hook.sh", "arg"] (argv, no shell) or omit the key`, h.name),
+			})
+		}
+	}
+	if d.TimeoutSeconds < 0 {
+		errs = append(errs, ValidationError{
+			Field:   "deploy.timeout_seconds",
+			Message: "must be non-negative",
+			Hint:    "use a non-negative number of seconds, or omit the field to use the default of 300",
+		})
+	}
+	return errs
 }
 
 // BuildBlock declares the build step.
@@ -345,6 +408,7 @@ func (c *IrisToml) Validate(isSelf bool) []ValidationError {
 		errs = append(errs, c.PostMerge.validate("post_merge")...)
 	}
 	errs = append(errs, c.Secrets.validate()...)
+	errs = append(errs, c.Deploy.validate()...)
 
 	return errs
 }

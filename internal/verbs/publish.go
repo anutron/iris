@@ -29,19 +29,20 @@ type PublishInput struct {
 // AuditEntry from reload (with Mode="publish"); this struct is what the
 // MCP/CLI callers see.
 type PublishResult struct {
-	TargetSourceRepo string   `json:"target_source_repo"`
-	Mode             string   `json:"mode"`
-	Branch           string   `json:"branch"`
-	WorktreeSha      string   `json:"worktree_sha"`
-	PrePublishSha    string   `json:"pre_publish_sha"`
-	PostPublishSha   string   `json:"post_publish_sha"`
-	Reset            bool     `json:"reset"`
-	Pushed           bool     `json:"pushed"`
-	RemoteSHA        string   `json:"remote_sha,omitempty"`
-	BuildOutput      string   `json:"build_output"`
-	RestartMechanism string   `json:"restart_mechanism"`
-	RestartOutput    string   `json:"restart_output"`
-	Warnings         []string `json:"warnings,omitempty"`
+	TargetSourceRepo string        `json:"target_source_repo"`
+	Mode             string        `json:"mode"`
+	Branch           string        `json:"branch"`
+	WorktreeSha      string        `json:"worktree_sha"`
+	PrePublishSha    string        `json:"pre_publish_sha"`
+	PostPublishSha   string        `json:"post_publish_sha"`
+	Reset            bool          `json:"reset"`
+	Pushed           bool          `json:"pushed"`
+	RemoteSHA        string        `json:"remote_sha,omitempty"`
+	BuildOutput      string        `json:"build_output"`
+	RestartMechanism string        `json:"restart_mechanism"`
+	RestartOutput    string        `json:"restart_output"`
+	Warnings         []string      `json:"warnings,omitempty"`
+	Deploy           *DeployReport `json:"deploy,omitempty"`
 }
 
 // Publish runs the publish sequence: pre-flight, lock, git update
@@ -278,8 +279,41 @@ func Publish(ctx context.Context, client *argus.Client, in PublishInput) (*Publi
 	// dispatchRestart actually exec their subprocesses. Fetched once and
 	// reused for both the build and restart steps below, mirroring reload.go.
 	localSecrets := config.PeekLocalSecrets(src)
+
+	// [deploy] pre hook (before build; failure aborts, nothing changed past the
+	// git update). Hooks run in the source checkout now at the published SHA.
+	dr, err := newDeployRun(doc.Deploy, src, postSHA)
+	if err != nil {
+		writeAudit(AuditEntry{
+			Caller: caller, TargetSourceRepo: src, Mode: "publish", Outcome: "failure",
+			PrePullSha: preSHA, PostPullSha: postSHA, FailureReason: err.Error(),
+		})
+		return nil, err
+	}
+	deployFailed := func(err error, buildOut, restartOut string, restartAttempted bool) (*PublishResult, error) {
+		writeAudit(AuditEntry{
+			Caller: caller, TargetSourceRepo: src, Mode: "publish", Outcome: "failure",
+			PrePullSha: preSHA, PostPullSha: postSHA, BuildOutput: buildOut,
+			RestartMechanism: string(doc.Restart.Mechanism), RestartOutput: restartOut,
+			RestartAttempted: restartAttempted, FailureReason: err.Error(), Deploy: dr.Result(),
+		})
+		return &PublishResult{
+			TargetSourceRepo: src, Mode: "publish", Branch: targetBranch, WorktreeSha: wtSHA,
+			PrePublishSha: preSHA, PostPublishSha: postSHA, Reset: in.Reset, Pushed: pushed,
+			RemoteSHA: remoteSHA, BuildOutput: buildOut,
+			RestartMechanism: string(doc.Restart.Mechanism), RestartOutput: restartOut,
+			Deploy: dr.Result(),
+		}, err
+	}
+	if err := dr.Pre(ctx); err != nil {
+		return deployFailed(err, "", "", false)
+	}
+
 	buildOutput, err := runBuildBlock(ctx, src, doc.Build, localSecrets)
 	if err != nil {
+		if dr != nil {
+			return deployFailed(dr.Fail(ctx, err), buildOutput, "", false)
+		}
 		writeAudit(AuditEntry{
 			Caller: caller, TargetSourceRepo: src, Mode: "publish", Outcome: "failure",
 			PrePullSha: preSHA, PostPullSha: postSHA, BuildOutput: buildOutput,
@@ -296,6 +330,9 @@ func Publish(ctx context.Context, client *argus.Client, in PublishInput) (*Publi
 		warnings = append(warnings, restartWarn)
 	}
 	if err != nil {
+		if dr != nil {
+			return deployFailed(dr.Fail(ctx, err), buildOutput, restartOutput, true)
+		}
 		writeAudit(AuditEntry{
 			Caller: caller, TargetSourceRepo: src, Mode: "publish", Outcome: "failure",
 			PrePullSha: preSHA, PostPullSha: postSHA,
@@ -307,6 +344,9 @@ func Publish(ctx context.Context, client *argus.Client, in PublishInput) (*Publi
 			FailureReason:    err.Error(),
 		})
 		return nil, err
+	}
+	if err := dr.Post(ctx); err != nil {
+		return deployFailed(dr.Fail(ctx, err), buildOutput, restartOutput, true)
 	}
 
 	result := &PublishResult{
@@ -323,6 +363,7 @@ func Publish(ctx context.Context, client *argus.Client, in PublishInput) (*Publi
 		RestartMechanism: string(doc.Restart.Mechanism),
 		RestartOutput:    restartOutput,
 		Warnings:         warnings,
+		Deploy:           dr.Result(),
 	}
 
 	writeAudit(AuditEntry{
@@ -339,6 +380,7 @@ func Publish(ctx context.Context, client *argus.Client, in PublishInput) (*Publi
 		Outcome:          "success",
 		RestartAttempted: true,
 		RestartSucceeded: true,
+		Deploy:           dr.Result(),
 	})
 
 	return result, nil

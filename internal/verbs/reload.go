@@ -84,6 +84,7 @@ type ReloadResult struct {
 	VerifyOutput     string            `json:"verify_output"`
 	RestartPending   bool              `json:"restart_pending"`
 	Warnings         []string          `json:"warnings"`
+	Deploy           *DeployReport     `json:"deploy,omitempty"`
 }
 
 // Reload performs the full reload sequence.
@@ -381,6 +382,40 @@ func Reload(ctx context.Context, client *argus.Client, in ReloadInput) (*ReloadR
 		}
 	}
 
+	// 7b. [deploy] pre hook — after [pre_flight], before build. A failure
+	// aborts with nothing changed. Later build/restart/post failures run the
+	// rollback hook. Absent [deploy] hooks => dr is nil and every call is a no-op.
+	dr, err := newDeployRun(doc.Deploy, target.SourceRepo, postPullSha)
+	if err != nil {
+		writeAudit(AuditEntry{
+			Caller: caller, TargetSourceRepo: target.SourceRepo, Mode: mode,
+			Pulled: pulled, PrePullSha: prePullSha, PostPullSha: postPullSha,
+			Outcome: "failure", FailureReason: err.Error(),
+		})
+		return nil, err
+	}
+	deployFailed := func(err error, buildOut, restartOut string, restartAttempted bool) (*ReloadResult, error) {
+		writeAudit(AuditEntry{
+			Caller: caller, TargetSourceRepo: target.SourceRepo, Mode: mode,
+			Pulled: pulled, PrePullSha: prePullSha, PostPullSha: postPullSha,
+			PreFlightOutput: preFlightOutput, BuildOutput: buildOut,
+			RestartMechanism: string(doc.Restart.Mechanism), RestartOutput: restartOut,
+			RestartAttempted: restartAttempted,
+			Outcome:          "failure", FailureReason: err.Error(),
+			Warnings: warnings, Deploy: dr.Result(),
+		})
+		return &ReloadResult{
+			TargetSourceRepo: target.SourceRepo, Mode: mode, Pulled: pulled,
+			PrePullSha: prePullSha, PostPullSha: postPullSha, BuiltCommit: postPullSha,
+			PreFlightOutput: preFlightOutput, BuildOutput: buildOut,
+			RestartMechanism: string(doc.Restart.Mechanism), RestartOutput: restartOut,
+			Warnings: warnings, Deploy: dr.Result(),
+		}, err
+	}
+	if err := dr.Pre(ctx); err != nil {
+		return deployFailed(err, "", "", false)
+	}
+
 	// 7a. Peek the source repo's local `[secrets]` overlay (.iris.local.toml
 	// only — never the shared file just loaded above). Fetched once and
 	// reused for both the build and restart steps below, matching the
@@ -394,6 +429,9 @@ func Reload(ctx context.Context, client *argus.Client, in ReloadInput) (*ReloadR
 	// 8. Build
 	buildOutput, err := runBuildBlock(ctx, target.SourceRepo, doc.Build, localSecrets)
 	if err != nil {
+		if dr != nil {
+			return deployFailed(dr.Fail(ctx, err), buildOutput, "", false)
+		}
 		writeAudit(AuditEntry{
 			Caller: caller, TargetSourceRepo: target.SourceRepo, Mode: mode,
 			Pulled: pulled, PrePullSha: prePullSha, PostPullSha: postPullSha,
@@ -409,6 +447,9 @@ func Reload(ctx context.Context, client *argus.Client, in ReloadInput) (*ReloadR
 		warnings = append(warnings, restartWarn)
 	}
 	if err != nil {
+		if dr != nil {
+			return deployFailed(dr.Fail(ctx, err), buildOutput, restartOutput, true)
+		}
 		writeAudit(AuditEntry{
 			Caller: caller, TargetSourceRepo: target.SourceRepo, Mode: mode,
 			Pulled: pulled, PrePullSha: prePullSha, PostPullSha: postPullSha,
@@ -419,6 +460,18 @@ func Reload(ctx context.Context, client *argus.Client, in ReloadInput) (*ReloadR
 			Warnings: warnings,
 		})
 		return nil, err
+	}
+
+	// 8a. [deploy] post hook — runs right after restart. Self-reload cannot
+	// run it: the exit_code restart only fires after this response is flushed.
+	if dr != nil {
+		if isSelf {
+			if len(doc.Deploy.Post) > 0 {
+				warnings = append(warnings, "deploy.post skipped: self-reload restarts after the response is flushed, so it cannot be health-checked in-process")
+			}
+		} else if err := dr.Post(ctx); err != nil {
+			return deployFailed(dr.Fail(ctx, err), buildOutput, restartOutput, true)
+		}
 	}
 
 	// 9. [verify] (cross only)
@@ -477,6 +530,7 @@ func Reload(ctx context.Context, client *argus.Client, in ReloadInput) (*ReloadR
 		VerifyOutput:     verifyOutput,
 		RestartPending:   isSelf,
 		Warnings:         warnings,
+		Deploy:           dr.Result(),
 	}
 
 	writeAudit(AuditEntry{
@@ -496,6 +550,7 @@ func Reload(ctx context.Context, client *argus.Client, in ReloadInput) (*ReloadR
 		Outcome:          "success",
 		RestartAttempted: true,
 		RestartSucceeded: true,
+		Deploy:           dr.Result(),
 	})
 
 	// 10. Self-reload: schedule exit AFTER response is flushed.
@@ -767,12 +822,18 @@ func dispatchSignal(r config.RestartBlock) (string, string, error) {
 // launchctl kickstart invocations). All commands also receive the shared host
 // PATH augmentation for Go-installed tools.
 func runArgv(ctx context.Context, timeout time.Duration, extraEnv []string, name string, args ...string) (string, error) {
+	return runArgvDir(ctx, "", timeout, extraEnv, name, args...)
+}
+
+// runArgvDir is runArgv with an explicit working directory ("" inherits).
+func runArgvDir(ctx context.Context, dir string, timeout time.Duration, extraEnv []string, name string, args ...string) (string, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 	cmd := hostexec.CommandContext(ctx, append(os.Environ(), extraEnv...), name, args...)
+	cmd.Dir = dir
 	// Put the child in its own process group so a timeout-kill propagates to
 	// any grandchildren (e.g. a launchctl that forks, an exec script that
 	// spawns helpers). Mirrors runBuildBlock and runHook.

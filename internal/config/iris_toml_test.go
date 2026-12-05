@@ -945,3 +945,82 @@ func TestSignalByName_Aliases(t *testing.T) {
 		}
 	}
 }
+
+func decodeDeploy(t *testing.T, deploy string) (*IrisToml, []ValidationError) {
+	t.Helper()
+	doc, errs, err := DecodeIrisToml([]byte(`schema_version = 1
+[build]
+command = ["make", "build"]
+[restart]
+mechanism = "launchagent"
+label = "com.example.x"
+`+deploy), ".iris.toml", false)
+	if err != nil || doc == nil {
+		t.Fatalf("decode: doc=%v err=%v", doc, err)
+	}
+	return doc, errs
+}
+
+func TestDeploy_NoTableIsNil(t *testing.T) {
+	doc, errs := decodeDeploy(t, "")
+	if len(errs) != 0 || doc.Deploy != nil || doc.Deploy.Configured() {
+		t.Fatalf("doc.Deploy=%v errs=%v", doc.Deploy, errs)
+	}
+}
+
+func TestDeploy_ValidFull(t *testing.T) {
+	doc, errs := decodeDeploy(t, `[deploy]
+pre = ["scripts/d.sh", "backup", "--yes"]
+post = ["scripts/d.sh", "verify"]
+rollback = ["scripts/d.sh", "rollback", "--yes"]
+timeout_seconds = 120
+`)
+	if len(errs) != 0 {
+		t.Fatalf("errs = %v", errs)
+	}
+	d := doc.Deploy
+	if !d.Configured() || len(d.Pre) != 3 || d.Post[1] != "verify" || d.Rollback[2] != "--yes" || d.ResolvedTimeoutSeconds() != 120 {
+		t.Fatalf("deploy = %+v", d)
+	}
+}
+
+func TestDeploy_DefaultTimeoutAndPartialKeys(t *testing.T) {
+	doc, errs := decodeDeploy(t, "[deploy]\npost = [\"check\"]\n")
+	if len(errs) != 0 || doc.Deploy.ResolvedTimeoutSeconds() != DefaultDeployHookTimeoutSeconds || len(doc.Deploy.Pre) != 0 {
+		t.Fatalf("deploy = %+v errs=%v", doc.Deploy, errs)
+	}
+}
+
+func TestDeploy_InvalidRejected(t *testing.T) {
+	cases := map[string]struct{ body, field string }{
+		"empty array":      {"[deploy]\npre = []\n", "deploy.pre"},
+		"blank executable": {"[deploy]\npost = [\"\"]\n", "deploy.post"},
+		"negative timeout": {"[deploy]\ntimeout_seconds = -1\n", "deploy.timeout_seconds"},
+		"empty rollback":   {"[deploy]\nrollback = []\n", "deploy.rollback"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, errs := decodeDeploy(t, c.body)
+			for _, e := range errs {
+				if e.Field == c.field {
+					return
+				}
+			}
+			t.Fatalf("expected error on %s, got %v", c.field, errs)
+		})
+	}
+}
+
+func TestDeploy_StringInsteadOfArgvRejected(t *testing.T) {
+	_, errs, err := DecodeIrisToml([]byte("schema_version = 1\n[deploy]\npre = \"scripts/x.sh backup\"\n"), ".iris.toml", false)
+	if err != nil || len(errs) == 0 {
+		t.Fatalf("a shell-string must be a parse error: errs=%v err=%v", errs, err)
+	}
+}
+
+func TestDeploy_UnknownKeyRejected(t *testing.T) {
+	_, errs := decodeDeploy(t, "[deploy]\nbefore = [\"x\"]\n")
+	if len(errs) == 0 {
+		t.Fatal("unknown deploy key must be rejected")
+	}
+}

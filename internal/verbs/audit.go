@@ -46,6 +46,8 @@ type AuditEntry struct {
 	Warnings         []string `json:"warnings,omitempty"`
 	Outcome          string   `json:"outcome"`
 	FailureReason    string   `json:"failure_reason,omitempty"`
+	// Deploy is the [deploy] hook report; nil (omitted) without a [deploy] table.
+	Deploy *DeployReport `json:"deploy,omitempty"`
 }
 
 // AggregateEntry collapses many audit entries for one source repo into a
