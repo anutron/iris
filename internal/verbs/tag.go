@@ -76,6 +76,12 @@ func Tag(ctx context.Context, in TagInput) (*TagResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid tag target %q: %w", target, err)
 	}
+	if err := refuseDogfoodPush(ctx, resolved.SourceRepo, target); err != nil {
+		return nil, err
+	}
+	if err := refuseDogfoodOnlySource(ctx, resolved.SourceRepo, sha); err != nil {
+		return nil, err
+	}
 	if remoteSHA, err := remoteTagSHA(ctx, resolved.SourceRepo, in.Tag); err != nil {
 		return nil, err
 	} else if remoteSHA != "" {

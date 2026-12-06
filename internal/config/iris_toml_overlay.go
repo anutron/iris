@@ -39,6 +39,23 @@ func PeekLocalDogfoodBranch(repoRoot string) string {
 	return doc.DogfoodBranch
 }
 
+// CheckLocalConfigParses reports whether the .iris.local.toml at repoRoot, if
+// present, can be decoded. A missing file is fine. It lets a safety gate tell
+// "no dogfood_branch configured" apart from "cannot read the configuration",
+// which PeekLocalDogfoodBranch deliberately does not.
+func CheckLocalConfigParses(repoRoot string) error {
+	data, err := os.ReadFile(filepath.Join(repoRoot, IrisLocalTomlFilename))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var doc IrisToml
+	_, err = toml.Decode(string(data), &doc)
+	return err
+}
+
 // PeekLocalSecrets leniently reads ONLY the `[secrets]` block from the
 // .iris.local.toml at repoRoot — never the shared `.iris.toml`. It exists
 // for reload.go's runBuildBlock/dispatchRestart (covering both iris:reload

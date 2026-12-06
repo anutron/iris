@@ -331,6 +331,8 @@ The opt-in dogfood and ship verbs cover the recurring "run a composed dev build 
 
 ### Origin-first invariant
 
+**The dogfood branch is never pushed.** It is a host-local composite, so every iris verb that pushes (`iris_push`, `iris_push_ref`, `iris_publish --push`, `iris_ship_feature`, `iris_merge_to_branch`, `iris_tag`, `iris_complete_task`) refuses it, and verbs that take a free-form commit also refuse commits only that branch holds. A different branch or tag made from a dogfood tip is not detected. Deleting a remote ref is still allowed.
+
 The dogfood workflow keeps its mutable branch distinct from the default branch (`dogfood_branch != default_branch`). Use `iris_fetch` to refresh tracking refs. Use `iris_push_ref` when a release calls for an explicit update to a remote branch, including the default branch.
 
 Use `iris_dogfood_deploy` for everyday deployments. Agents resolve merge conflicts; Iris can perform a simple `--no-ff` composition onto the existing dogfood tip.

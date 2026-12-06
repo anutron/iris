@@ -242,7 +242,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_merge_to_branch",
-			Description: "Merge an arbitrary source_ref into an arbitrary long-lived target_branch and push, for integration branches that are not the default branch. Resolves the source repo from the argus task_id (used only for repo resolution/allowlisting — target_branch and source_ref are not constrained to any prefix, unlike iris_merge_to_master's argus/-prefix restriction on its source). Performs the merge in a scratch `git worktree add` in a temp directory that is removed on exit, so the source repo's current checkout is NEVER changed. Refuses an empty/dash-leading target_branch or source_ref, merging a branch into itself, and targeting the default/protected branch (use iris_merge_to_master for that). With `dry_run: true`, previews via `git merge --no-commit --no-ff` in the scratch worktree, returning `would_succeed`/`files_changed`/`conflicts` without pushing or running the post_merge hook. When `.iris.toml` on target_branch declares a `[post_merge]` hook, iris runs it after a successful push and captures the outcome in `post_merge`.",
+			Description: "Merge an arbitrary source_ref into an arbitrary long-lived target_branch and push, for integration branches that are not the default branch. Resolves the source repo from the argus task_id (used only for repo resolution/allowlisting — target_branch and source_ref are not constrained to any prefix, unlike iris_merge_to_master's argus/-prefix restriction on its source). Performs the merge in a scratch `git worktree add` in a temp directory that is removed on exit, so the source repo's current checkout is NEVER changed. Refuses an empty/dash-leading target_branch or source_ref, merging a branch into itself, and targeting the default/protected branch (use iris_merge_to_master for that). With `dry_run: true`, previews via `git merge --no-commit --no-ff` in the scratch worktree, returning `would_succeed`/`files_changed`/`conflicts` without pushing or running the post_merge hook. When `.iris.toml` on target_branch declares a `[post_merge]` hook, iris runs it after a successful push and captures the outcome in `post_merge`. Refuses the configured dogfood_branch (a host-local composite that must never reach a remote) as source or target, and any commit only that branch holds, on a real run.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -258,7 +258,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_push",
-			Description: "Push the task's branch from the canonical source repo to a configured remote by name (default origin). Use iris_push_ref for explicit source/destination refs, including default-branch and tag destinations. Runs detached under git_transfer_timeout_seconds (.iris.toml, default 300s). Waits up to wait_seconds (default 20, max 25); completed transfers return the effective remote and remote_sha, otherwise returns {run_id, status: queued/running}. Poll iris_run_result(run_id) until it returns the final result. Identical in-progress calls join the same run. Errors retain [timeout], [auth_failure], [network_failure], [other_failure]. After timeout or an unknown run_id, verify remote state before retrying. Use remote=upstream and a same-repo PR when upstream CI is needed.",
+			Description: "Push the task's branch from the canonical source repo to a configured remote by name (default origin). Use iris_push_ref for explicit source/destination refs, including default-branch and tag destinations. Runs detached under git_transfer_timeout_seconds (.iris.toml, default 300s). Waits up to wait_seconds (default 20, max 25); completed transfers return the effective remote and remote_sha, otherwise returns {run_id, status: queued/running}. Poll iris_run_result(run_id) until it returns the final result. Identical in-progress calls join the same run. Errors retain [timeout], [auth_failure], [network_failure], [other_failure]. After timeout or an unknown run_id, verify remote state before retrying. Use remote=upstream and a same-repo PR when upstream CI is needed. Refuses the configured dogfood_branch (a host-local composite that must never reach a remote).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -273,7 +273,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_push_ref",
-			Description: "Push one exact source ref, SHA, or tag (including tag^{commit}) to a full remote branch or tag ref, including the default branch. Select a configured remote by name, default origin. Git enforces fast-forwards for branches by default. To rewrite a ref, opt into force_with_lease with an optional expected_sha. Returns before_sha and after_sha from the push endpoint. Runs detached under git_transfer_timeout_seconds (.iris.toml, default 300s per Git network operation). Poll iris_run_result if a run_id is returned. Errors retain [timeout], [auth_failure], [network_failure], [other_failure]. Verify remote state after a timeout or unknown run_id before retrying.",
+			Description: "Push one exact source ref, SHA, or tag (including tag^{commit}) to a full remote branch or tag ref, including the default branch. Select a configured remote by name, default origin. Git enforces fast-forwards for branches by default. To rewrite a ref, opt into force_with_lease with an optional expected_sha. Returns before_sha and after_sha from the push endpoint. Runs detached under git_transfer_timeout_seconds (.iris.toml, default 300s per Git network operation). Poll iris_run_result if a run_id is returned. Errors retain [timeout], [auth_failure], [network_failure], [other_failure]. Verify remote state after a timeout or unknown run_id before retrying. Refuses the configured dogfood_branch (a host-local composite that must never reach a remote) as source or destination, and any commit only that branch holds.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -477,7 +477,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_ship_feature",
-			Description: "Ship a feature branch to origin's default branch via a GitHub pull request. via=\"pr\" pushes the branch and opens a PR targeting the default branch, then stops — the worker returns after review. It never merges, fetches, or touches the dogfood branch/manifest. Refuses the default branch, a branch that does not exist locally, and any via other than \"pr\" (pr-auto is a later stage). pr_title defaults to the branch's last commit subject when omitted. Returns shipped, pr_number, pr_url, and (for pr mode) merged=false / fetched=false.",
+			Description: "Ship a feature branch to origin's default branch via a GitHub pull request. via=\"pr\" pushes the branch and opens a PR targeting the default branch, then stops — the worker returns after review. It never merges, fetches, or touches the dogfood branch/manifest. Refuses the default branch, a branch that does not exist locally, and any via other than \"pr\" (pr-auto is a later stage). pr_title defaults to the branch's last commit subject when omitted. Returns shipped, pr_number, pr_url, and (for pr mode) merged=false / fetched=false. Refuses the configured dogfood_branch (a host-local composite that must never reach a remote).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -493,7 +493,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_complete_task",
-			Description: "Composite ship-it sequence: merge task branch into default branch, push default branch to origin, delete remote task branch, mark argus task complete, archive. Each sub-step is a checkpoint; partial failures return the checkpoints reached so a retry can resume.",
+			Description: "Composite ship-it sequence: merge task branch into default branch, push default branch to origin, delete remote task branch, mark argus task complete, archive. Each sub-step is a checkpoint; partial failures return the checkpoints reached so a retry can resume. Refuses the configured dogfood_branch (a host-local composite that must never reach a remote) as the task branch.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -570,7 +570,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_tag",
-			Description: "Create an annotated git tag at a specified ref or SHA and push it to origin. Target defaults to origin/<default-branch>. Refuses if the tag already exists locally or on origin. Returns the tagged commit SHA.",
+			Description: "Create an annotated git tag at a specified ref or SHA and push it to origin. Target defaults to origin/<default-branch>. Refuses if the tag already exists locally or on origin. Returns the tagged commit SHA. Refuses the configured dogfood_branch (a host-local composite that must never reach a remote) and any commit only that branch holds.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -599,7 +599,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 		},
 		{
 			Name:        "iris_publish",
-			Description: "From an argus worktree, update the source repo's currently-checked-out branch to the worktree's HEAD, then rebuild and restart via the project's .iris.toml. Default is ff-only; pass reset=true for hard reset (atomic ref+working-tree). Optional push=true also pushes the target branch to origin (subject to the same default-branch refusal as iris:push). v1.2 constraint: the target branch must equal the source repo's current branch.",
+			Description: "From an argus worktree, update the source repo's currently-checked-out branch to the worktree's HEAD, then rebuild and restart via the project's .iris.toml. Default is ff-only; pass reset=true for hard reset (atomic ref+working-tree). Optional push=true also pushes the target branch to origin (subject to the same default-branch refusal as iris:push). v1.2 constraint: the target branch must equal the source repo's current branch. Refuses the configured dogfood_branch (a host-local composite that must never reach a remote) when push=true.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

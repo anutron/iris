@@ -70,6 +70,14 @@ func PushRef(ctx context.Context, client *argus.Client, taskID string, opts Push
 	if err != nil {
 		return nil, fmt.Errorf("invalid source %q: %w", opts.Source, err)
 	}
+	// Both names, then the commit itself: the source may spell the dogfood
+	// composite as "HEAD", "dev^{commit}" or a SHA.
+	if err := refuseDogfoodPush(ctx, repo, opts.Source, opts.Destination); err != nil {
+		return nil, err
+	}
+	if err := refuseDogfoodOnlySource(ctx, repo, sourceSHA); err != nil {
+		return nil, err
+	}
 	if opts.ExpectedSHA != "" {
 		if _, err := hex.DecodeString(opts.ExpectedSHA); err != nil || len(opts.ExpectedSHA) != len(sourceSHA) {
 			return nil, fmt.Errorf("expected_sha must be a full Git object ID")
