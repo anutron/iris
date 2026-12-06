@@ -52,7 +52,7 @@ func newPushCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&forceWithLease, "force-with-lease", false, "pass --force-with-lease to git push")
-	cmd.Flags().StringVar(&branch, "branch", "", "(optional) push this branch instead of the task's resolved branch. MUST NOT be the default branch.")
+	cmd.Flags().StringVar(&branch, "branch", "", "(optional) push this local branch's tip instead of the task's current branch. MUST NOT be the default branch.")
 	cmd.Flags().StringVar(&remote, "remote", "", "(optional) push to this configured git remote instead of origin.")
 	return cmd
 }

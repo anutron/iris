@@ -91,6 +91,7 @@ func TestPromptBlockedBusyHolderPassesLease(t *testing.T) {
 	h.claim("A", 0)
 	h.live["A"] = Liveness{Class: LiveSilent} // classifier covers busy + needs_input
 	h.claim("B", 0)
+	h.advance(600 * time.Second) // check-in due
 	h.advance(30 * time.Second)
 	if h.st.Holder.ReleaseAt.IsZero() {
 		t.Fatal("no final warning for prompt-blocked holder")

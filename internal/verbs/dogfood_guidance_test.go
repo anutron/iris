@@ -51,6 +51,8 @@ func TestLease_NoticesIncludeReleaseGuidance(t *testing.T) {
 	grant := h.take()
 	h.claim("B", 0)
 	checkin := h.take()
+	h.advance(600 * time.Second) // due check-in
+	h.take()
 	h.advance(30 * time.Second)
 	final := h.take()
 	for _, tc := range []struct {

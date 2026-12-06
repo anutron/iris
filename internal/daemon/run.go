@@ -264,7 +264,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 				"properties": map[string]any{
 					"task_id":          map[string]any{"type": "string", "description": "Argus task ID. Iris resolves the source repo and branch from this."},
 					"force_with_lease": map[string]any{"type": "boolean", "description": "Pass --force-with-lease to git push (default false). Safe form of --force; checks the upstream matches."},
-					"branch":           map[string]any{"type": "string", "description": "(optional) Branch to push instead of the task's resolved branch. MUST NOT be the default branch."},
+					"branch":           map[string]any{"type": "string", "description": "(optional) Local branch whose tip is pushed under the same name, instead of the task's current branch. Refused if it does not exist. MUST NOT be the default branch."},
 					"remote":           map[string]any{"type": "string", "description": "(optional) Push to this remote instead of `origin`. MUST be a remote already configured in the source repo (a name like `upstream`, not a URL); iris validates it exists and never adds remotes."},
 					"wait_seconds":     map[string]any{"type": "integer", "minimum": 0, "maximum": 25, "default": 20, "description": "Seconds to wait before returning a run_id for iris_run_result; clamped to 0-25."},
 				},

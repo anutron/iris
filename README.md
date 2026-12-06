@@ -68,7 +68,7 @@ iris status                        Daemon health (no args) OR self-mgmt status (
 iris merge-to-master <task-id>     Merge an argus task's branch into the source repo's default branch (--dry-run previews).
 iris merge-to-branch <task-id> <target-branch> <source-ref>
                                    Merge an arbitrary source-ref into an arbitrary long-lived target-branch and push, via a scratch worktree that never disturbs the source repo's checkout (--no-ff, -m, --dry-run). Refuses the default/protected branch as target.
-iris push <task-id>                Push the task's branch to origin (host-side; --force-with-lease, --branch, --remote <name>). Failures classify as [timeout]/[auth_failure]/[network_failure]/[other_failure].
+iris push <task-id>                Push the task's branch tip, or --branch's, to origin (host-side; --force-with-lease, --remote <name>). Failures classify as [timeout]/[auth_failure]/[network_failure]/[other_failure].
 iris push-ref <task-id> --source <ref-or-sha> --destination <full-ref>
                                    Push an exact source to a remote branch or tag, including the default branch. Supports --remote, --force-with-lease, and --expected-sha.
 iris gh-pr-create <task-id> -t T   Create a GitHub PR via gh CLI (--title required; --body, --draft, --head, --base-repo <owner/repo>, --base <branch>).

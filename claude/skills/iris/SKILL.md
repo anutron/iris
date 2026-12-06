@@ -45,7 +45,7 @@ All tools are registered as `mcp__argus__<name>`. Names below omit the prefix. U
 
 ### Ship (get your branch into the default branch / origin)
 
-- **`iris_push`** — publish the task's `argus/*` branch. Pass a configured `remote` name to override `origin`. Use `remote="upstream"` when opening a same-repo PR upstream for CI. Use `iris_push_ref` when you need an explicit source and destination or are updating the default branch.
+- **`iris_push`** — publish the task's `argus/*` branch. `branch` pushes that local branch's tip under the same name instead (to rename on the remote, use `iris_push_ref`). Pass a configured `remote` name to override `origin`. Use `remote="upstream"` when opening a same-repo PR upstream for CI. Use `iris_push_ref` when you need an explicit source and destination or are updating the default branch.
 - **`iris_push_ref`** — push a `source` ref, SHA, or tag to a full `destination` such as `refs/heads/production`, `refs/heads/main`, or `refs/tags/v1.63.0`. Append `^{commit}` to a tag to push its commit. The `remote` must be a configured name and defaults to `origin`. Branch updates require a fast-forward by default. To rewrite a ref, pass `force_with_lease=true` and optionally pin the destination's current SHA with `expected_sha`. Without an explicit SHA, Iris leases against its observed `before_sha`. The result includes `before_sha` and `after_sha` from the push endpoint. Both push tools use `git_transfer_timeout_seconds` (default 300s) and return a handle if they outlast `wait_seconds`. Poll `iris_run_result` for the result. Verify remote state after `[timeout]` or an unknown run ID, fix credentials or connectivity for `[auth_failure]` or `[network_failure]`, and check Git's rejection for `[other_failure]`.
 - **`iris_merge_to_master`** — merge the task's branch into the source repo's default branch (master/main) under lock. Does **not** delete the branch or worktree. Pass `dry_run: true` to preview (`would_succeed`, `files_changed`, `conflicts`) without committing.
 - **`iris_merge_to_branch`** — merge (not cherry-pick) an arbitrary `source_ref` (branch, tag, or SHA) into an arbitrary long-lived, non-default `target_branch`, then push it. Runs in a scratch `git worktree`, so the source repo's currently checked-out branch and working tree are never touched. Use this for integration/staging branches that repeatedly absorb whole feature branches — `iris_merge_to_master` is only for the default branch, and `iris_cherry_pick` is for a single commit. Pass `dry_run: true` to preview the same way as `iris_merge_to_master`; `no_ff` (default true) and `message` are optional.
@@ -142,7 +142,7 @@ When you need to **create, edit, or debug an iris config** (onboarding a repo to
 - **Merge straight to the default branch, no PR** → `iris_merge_to_master` (preview first with `dry_run: true` if unsure it's clean).
 - **Merge a whole branch/tag/SHA into a long-lived integration/staging branch (not the default branch)** → `iris_merge_to_branch` (preview first with `dry_run: true`).
 - **"Is the PR ready?"** → poll `iris_gh_pr_view`; merge with `iris_gh_pr_merge` only once checks are green.
-- **Land a fix on a release/other branch** → `iris_branch_create` + `iris_cherry_pick` (or `iris_checkout` first), then `iris_push`.
+- **Land a fix on a release/other branch** → `iris_branch_create` + `iris_cherry_pick` (or `iris_checkout` first), then `iris_push(branch=...)` naming that branch.
 - **Source repo is wedged mid-operation** → `iris_checkout(force=true)`.
 - **Just inspecting local state** → plain `Bash` git in your worktree. Don't call iris for `git status`/`git diff`/`git log`.
 
@@ -216,7 +216,7 @@ iris_gh_pr_create(task_id, title="…", base_repo="drn/argus", base="integration
 ```
 iris_branch_create(task_id, name="hotfix/x", base_ref="origin/release-1.2")
 iris_cherry_pick(task_id, commit="<sha>", target_branch="hotfix/x")
-iris_push(task_id)                                   # then open a PR if desired
+iris_push(task_id, branch="hotfix/x")                                   # then open a PR if desired
 ```
 
 If the source repo is stuck mid-merge from a prior failure, recover first:

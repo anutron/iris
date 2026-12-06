@@ -229,40 +229,72 @@ func TestPush_BranchOverride(t *testing.T) {
 	}
 }
 
-// TestPush_BranchOverridePushesTaskWorkNotStaleLocalRef verifies that a
-// branch= override publishes the task's actual HEAD, not whatever
-// unrelated local ref already happens to be named after the override in
-// the shared source repo. Regression test for a bug where `git push
-// <remote> <effective>` read the literal local ref named <effective> —
-// silently pushing stale history (and reporting success) instead of the
-// task's real work whenever a same-named stale branch already existed.
-func TestPush_BranchOverridePushesTaskWorkNotStaleLocalRef(t *testing.T) {
+// TestPush_BranchOverridePushesNamedBranchTip: branch= publishes exactly the
+// named branch's tip, never the worktree's current commit under that name.
+func TestPush_BranchOverridePushesNamedBranchTip(t *testing.T) {
 	t.Parallel()
-	src, wt, bare := setupRepoWithBareAndWorktree(t, "push-stale-override")
+	src, wt, bare := setupRepoWithBareAndWorktree(t, "push-named")
 	client := stubArgus(t, src, wt)
-
-	// A pre-existing local branch in src, same name as the override target,
-	// but branched from src's own current HEAD — i.e. the *original* commit,
-	// not the worktree's later work commit. This mirrors the stale-ref shape
-	// seen in production: a shared source repo accumulates same-named
-	// branches from unrelated earlier tasks.
 	g := gitRunner(t)
-	g(src, "branch", "stale-target")
+	g(wt, "switch", "-c", "qa-branch")
+	g(wt, "commit", "--allow-empty", "-m", "qa work")
+	want := headSHA(t, wt)
+	g(wt, "switch", "argus/push-named") // worktree HEAD is now a different commit
 
-	result, err := Push(context.Background(), client, "task-stale-override", PushOptions{Branch: "stale-target"})
+	result, err := Push(context.Background(), client, "task-named", PushOptions{Branch: "qa-branch"})
 	if err != nil {
-		t.Fatalf("push with branch override: %v", err)
+		t.Fatalf("push: %v", err)
 	}
-	if !result.Pushed {
-		t.Fatal("expected Pushed=true")
+	if got := remoteRef(t, bare, "qa-branch"); got != want || result.RemoteSHA != want {
+		t.Fatalf("origin=%q remote_sha=%q, want named branch tip %q", got, result.RemoteSHA, want)
+	}
+}
+
+// A detached worktree must not make iris push the host checkout's HEAD.
+func TestPush_DetachedWorktreeNeverPushesHostHEAD(t *testing.T) {
+	t.Parallel()
+	src, wt, bare := setupRepoWithBareAndWorktree(t, "push-detached")
+	client := stubArgus(t, src, wt)
+	g := gitRunner(t)
+	want := headSHA(t, wt)
+	g(wt, "switch", "--detach")
+	g(src, "switch", "-c", "dev-composite")
+	g(src, "commit", "--allow-empty", "-m", "host dogfood composite")
+
+	result, err := Push(context.Background(), client, "task-detached", PushOptions{Branch: "argus/push-detached"})
+	if err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	if got := remoteRef(t, bare, "argus/push-detached"); got != want || result.RemoteSHA != want {
+		t.Fatalf("origin=%q remote_sha=%q, want named branch tip %q (host HEAD %q)", got, result.RemoteSHA, want, headSHA(t, src))
 	}
 
-	wantSHA := headSHA(t, wt)
-	if result.RemoteSHA != wantSHA {
-		t.Fatalf("result.RemoteSHA: got %q, want worktree HEAD %q (task work must be pushed, not the stale local ref)", result.RemoteSHA, wantSHA)
+	// With no branch argument a detached worktree has nothing to name: refuse.
+	if _, err := Push(context.Background(), client, "task-detached", PushOptions{}); err == nil || !strings.Contains(err.Error(), "detached") {
+		t.Fatalf("expected detached HEAD refusal, got %v", err)
 	}
-	if got := remoteRef(t, bare, "stale-target"); got != wantSHA {
-		t.Fatalf("bare origin stale-target: got %q, want worktree HEAD %q", got, wantSHA)
+	if got := remoteRef(t, bare, "HEAD"); got != remoteRef(t, bare, "main") {
+		t.Fatalf("unexpected origin HEAD %q", got)
+	}
+}
+
+// An unresolvable branch is refused instead of pushing something else. Tags,
+// remote-tracking refs and revision expressions are not branches.
+func TestPush_RefusesUnresolvableBranch(t *testing.T) {
+	t.Parallel()
+	src, wt, bare := setupRepoWithBareAndWorktree(t, "push-missing")
+	client := stubArgus(t, src, wt)
+	gitRunner(t)(src, "tag", "v1")
+
+	for _, name := range []string{"nope", "v1", "HEAD", "origin/main", "argus/push-missing~1", "argus/push-missing:other", "+argus/push-missing"} {
+		_, err := Push(context.Background(), client, "task-missing", PushOptions{Branch: name})
+		if err == nil || !strings.Contains(err.Error(), "cannot resolve local branch") {
+			t.Fatalf("%s: expected resolution refusal, got %v", name, err)
+		}
+	}
+	out, err := exec.Command("git", "-C", bare, "for-each-ref", "--format=%(refname)").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "refs/heads/main" {
+		t.Fatalf("origin refs changed: %s (%v)", out, err)
 	}
 }
 

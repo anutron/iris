@@ -63,6 +63,13 @@ func (h *leaseHarness) advance(d time.Duration) {
 	h.now = h.now.Add(d)
 	h.tick()
 }
+
+// dueCheckin leaves A holding, B waiting, and A's due check-in just sent.
+func (h *leaseHarness) dueCheckin() {
+	h.claim("A", 0)
+	h.claim("B", 0)
+	h.advance(h.m().warmer())
+}
 func (h *leaseHarness) take() []LeaseMsg { out := h.msgs; h.msgs = nil; return out }
 
 func (h *leaseHarness) holderID() string {
@@ -463,9 +470,8 @@ func TestLease_ContactRestartsWarmer(t *testing.T) {
 // Aaron's script: check-in → silence → final warning → silence → release.
 func TestLease_SilenceWithWaiterHandsOver(t *testing.T) {
 	h := newLeaseHarness(t)
-	h.claim("A", 0)
-	h.claim("B", 0)
-	h.wantKinds("grant:A", "checkin:A")
+	h.dueCheckin()
+	h.wantKinds("grant:A", "checkin:A", "checkin:A")
 	h.advance(29 * time.Second)
 	h.wantKinds()
 	h.advance(1 * time.Second) // G elapsed since check-in
@@ -509,8 +515,7 @@ func TestLease_WaiterJoinsWhileCheckinOverdue(t *testing.T) {
 
 func TestLease_BusyHolderNotReleasedOnSilence(t *testing.T) {
 	h := newLeaseHarness(t)
-	h.claim("A", 0)
-	h.claim("B", 0)
+	h.dueCheckin()
 	h.take()
 	h.live["A"] = Liveness{Class: LiveBusy}
 	h.advance(60 * time.Second)
@@ -522,8 +527,7 @@ func TestLease_BusyHolderNotReleasedOnSilence(t *testing.T) {
 
 func TestLease_NeedsInputCountsAsSilent(t *testing.T) {
 	h := newLeaseHarness(t)
-	h.claim("A", 0)
-	h.claim("B", 0)
+	h.dueCheckin()
 	h.take()
 	h.live["A"] = Liveness{Class: LiveSilent}
 	h.advance(30 * time.Second)
@@ -534,8 +538,7 @@ func TestLease_NeedsInputCountsAsSilent(t *testing.T) {
 
 func TestLease_NoBridgeUsesPlainSilenceRules(t *testing.T) {
 	h := newLeaseHarness(t)
-	h.claim("A", 0)
-	h.claim("B", 0)
+	h.dueCheckin()
 	h.take()
 	h.live["A"] = Liveness{Class: LiveNoBridge}
 	h.advance(30 * time.Second)
@@ -545,8 +548,7 @@ func TestLease_NoBridgeUsesPlainSilenceRules(t *testing.T) {
 
 func TestLease_UnreachableNeverReleasesOnSilence(t *testing.T) {
 	h := newLeaseHarness(t)
-	h.claim("A", 0)
-	h.claim("B", 0)
+	h.dueCheckin()
 	h.take()
 	h.live["A"] = Liveness{Class: LiveUnreachable, Err: "dial refused"}
 	h.advance(30 * time.Second)
@@ -559,8 +561,7 @@ func TestLease_UnreachableNeverReleasesOnSilence(t *testing.T) {
 
 func TestLease_FinalWarningThenBusyDefersRelease(t *testing.T) {
 	h := newLeaseHarness(t)
-	h.claim("A", 0)
-	h.claim("B", 0)
+	h.dueCheckin()
 	h.advance(30 * time.Second) // final warning
 	h.take()
 	h.live["A"] = Liveness{Class: LiveBusy}
@@ -676,8 +677,7 @@ func TestLease_UndeliveredCheckinDoesNotStartSilenceCountdown(t *testing.T) {
 
 func TestLease_UndeliveredFinalWarningRetried(t *testing.T) {
 	h := newLeaseHarness(t)
-	h.claim("A", 0)
-	h.claim("B", 0)
+	h.dueCheckin()
 	h.advance(30 * time.Second)
 	msgs := h.take()
 	var fin LeaseMsg
@@ -713,8 +713,7 @@ func TestLease_ContactCancelsPendingDeliveries(t *testing.T) {
 
 func TestLease_DeliveryIDsAreValidAndUnique(t *testing.T) {
 	h := newLeaseHarness(t)
-	h.claim("A", 0)
-	h.claim("B", 0)
+	h.dueCheckin()
 	h.advance(30 * time.Second)
 	seen := map[string]bool{}
 	for _, m := range h.msgs {
@@ -750,8 +749,7 @@ func TestLease_ConfiguredTimersApply(t *testing.T) {
 
 func TestLease_RecoverAfterRestartPushesOutDeadlinesKeepsContact(t *testing.T) {
 	h := newLeaseHarness(t)
-	h.claim("A", 0)
-	h.claim("B", 0)
+	h.dueCheckin()
 	h.advance(30 * time.Second) // final warning, release_at = +30s
 	h.take()
 	contact := h.st.Holder.LastContactAt
@@ -778,8 +776,7 @@ func TestLease_RecoverAfterRestartPushesOutDeadlinesKeepsContact(t *testing.T) {
 
 func TestLease_RecoverRestartsOutstandingCheckinWindow(t *testing.T) {
 	h := newLeaseHarness(t)
-	h.claim("A", 0)
-	h.claim("B", 0) // check-in outstanding since now
+	h.dueCheckin()
 	h.take()
 	startup := h.now.Add(10 * time.Minute)
 	RecoverLeaseAfterRestart(h.st, startup, h.cfg)
@@ -813,8 +810,7 @@ func TestLease_RecoverIdleCapStillHolds(t *testing.T) {
 
 func TestLease_LastWaiterLeavingCancelsScheduledRelease(t *testing.T) {
 	h := newLeaseHarness(t)
-	h.claim("A", 0)
-	h.claim("B", 0)
+	h.dueCheckin()
 	h.advance(30 * time.Second) // final warning, release scheduled
 	h.take()
 	h.run(func(m *leaseMachine) { m.Release("B") }) // the only waiter leaves

@@ -483,7 +483,9 @@ func TestTickLease_ArgusUnreachableNeverReleasesOnSilence(t *testing.T) {
 	canon := canonicalize(src)
 	claim(t, c, "A", 0)
 	claim(t, c, "B", 0)
-	ageLease(t, canon, 2*time.Minute) // way past the reply window
+	ageLease(t, canon, 11*time.Minute)
+	_ = TickLease(context.Background(), c, canon) // due check-in
+	ageLease(t, canon, 2*time.Minute)             // way past the reply window
 	f.srv.Close()
 	_ = TickLease(context.Background(), c, canon)
 	st, _ := loadLease(canon)
@@ -501,6 +503,8 @@ func TestTickLease_SilenceHandsOverEndToEnd(t *testing.T) {
 	canon := canonicalize(src)
 	claim(t, c, "A", 0)
 	claim(t, c, "B", 0) // check-in sent to A
+	ageLease(t, canon, 11*time.Minute)
+	_ = TickLease(context.Background(), c, canon) // due check-in
 	ageLease(t, canon, 40*time.Second)
 	_ = TickLease(context.Background(), c, canon) // → final warning
 	if ns := f.notifiesTo("A"); !strings.Contains(ns[len(ns)-1].Text, "releasing the dogfood lease") {
@@ -557,7 +561,9 @@ func TestStartupScanLeases_RestartDoesNotReleaseAndKeepsContact(t *testing.T) {
 	canon := canonicalize(src)
 	claim(t, c, "A", 0)
 	claim(t, c, "B", 0)
-	ageLease(t, canon, 40*time.Second) // reply window long gone
+	ageLease(t, canon, 11*time.Minute)
+	_ = TickLease(context.Background(), c, canon) // due check-in
+	ageLease(t, canon, 40*time.Second)            // reply window long gone
 	st, _ := loadLease(canon)
 	contact := st.Holder.LastContactAt
 

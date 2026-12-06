@@ -3,26 +3,25 @@
 ## Purpose
 
 Lets a sandboxed agent push its task branch (or a named branch) from the host, with optional force-with-lease and guardrails on protected branches.
-
 ## Requirements
 ### Requirement: `iris:push` verb
 
-The plugin SHALL expose `iris:push` as an MCP tool accepting `task_id` (string, required), `force_with_lease` (bool, default false), `branch` (string, optional), and `remote` (string, optional). When `branch` is provided and non-empty, the verb SHALL push that branch; when `branch` is omitted or empty, the verb SHALL push the task's resolved branch. The branch actually acted upon is the "effective branch". When `remote` is provided and non-empty, the verb SHALL push to that named git remote; when `remote` is omitted or empty, the verb SHALL push to `origin`. The remote actually acted upon is the "effective remote". The effective remote MUST be a remote already configured in the source repo — iris SHALL validate it exists (e.g. via `git remote get-url <remote>`) before pushing and SHALL NOT accept a URL or add remotes. On success the verb SHALL return `{pushed: true, branch, remote, remote_sha}` where `branch` is the effective branch and `remote` is the effective remote; on failure it SHALL return a structured error and leave the remote's refs unchanged. The default-branch refusal and source-repo allowlist SHALL apply to the effective branch. The verb SHALL reject an effective branch or an effective remote that begins with `-` before invoking git, so an override cannot smuggle flags into `git push`.
+The plugin SHALL expose `iris:push` as an MCP tool accepting `task_id` (string, required), `force_with_lease` (bool, default false), `branch` (string, optional), and `remote` (string, optional). When `branch` is provided and non-empty, the verb SHALL push that branch; when `branch` is omitted or empty, the verb SHALL push the task's resolved branch. The branch actually acted upon is the "effective branch". The verb SHALL resolve the effective branch as an exact local branch ref (`refs/heads/<effective-branch>`) from the calling task's worktree, push that commit ID to the same branch name on the remote, and report it as `remote_sha`. It SHALL NOT push the worktree's HEAD under another name, or let the host checkout's HEAD select the source. When the branch cannot be resolved (including a detached worktree with no `branch` argument, a tag, or a revision expression) the verb SHALL refuse without pushing. When `remote` is provided and non-empty, the verb SHALL push to that named git remote; when `remote` is omitted or empty, the verb SHALL push to `origin`. The remote actually acted upon is the "effective remote". The effective remote MUST be a remote already configured in the source repo — iris SHALL validate it exists (e.g. via `git remote get-url <remote>`) before pushing and SHALL NOT accept a URL or add remotes. On success the verb SHALL return `{pushed: true, branch, remote, remote_sha}` where `branch` is the effective branch and `remote` is the effective remote; on failure it SHALL return a structured error and leave the remote's refs unchanged. The default-branch refusal and source-repo allowlist SHALL apply to the effective branch. The verb SHALL reject an effective branch or an effective remote that begins with `-` before invoking git, so an override cannot smuggle flags into `git push`.
 
 #### Scenario: Successful push of a task branch
 
 - **WHEN** the verb is invoked without `branch` or `remote` for a task whose branch `argus/<task-slug>` has commits ahead of origin
-- **THEN** iris runs `git push origin argus/<task-slug>` in the source repo, reads `git rev-parse origin/argus/<task-slug>` for the resulting remote SHA, and returns `{pushed: true, branch: "argus/<task-slug>", remote: "origin", remote_sha: "<sha>"}`
+- **THEN** iris pushes that branch's tip commit to `refs/heads/argus/<task-slug>` on origin and returns `{pushed: true, branch: "argus/<task-slug>", remote: "origin", remote_sha: "<sha>"}`
 
 #### Scenario: Explicit branch override pushes the named branch
 
 - **WHEN** the verb is invoked with `branch="feature-x"` for a task whose resolved branch is `argus/<task-slug>`, and `feature-x` exists in the source repo with commits ahead of origin
-- **THEN** iris runs `git push origin feature-x` in the source repo (NOT the resolved task branch), and returns `{pushed: true, branch: "feature-x", remote: "origin", remote_sha: "<sha>"}`
+- **THEN** iris pushes the tip of `feature-x` (NOT the worktree's current commit or the host checkout's HEAD), and returns `{pushed: true, branch: "feature-x", remote: "origin", remote_sha: "<tip of feature-x>"}`
 
 #### Scenario: Explicit remote override pushes to the named remote
 
 - **WHEN** the verb is invoked with `remote="upstream"` for a task whose effective branch is `argus/<task-slug>`, and `upstream` is a remote configured in the source repo
-- **THEN** iris runs `git push upstream argus/<task-slug>` (NOT origin), reads `git rev-parse upstream/argus/<task-slug>`, and returns `{pushed: true, branch: "argus/<task-slug>", remote: "upstream", remote_sha: "<sha>"}`
+- **THEN** iris pushes that branch's tip to `upstream` (NOT origin) and returns `{pushed: true, branch: "argus/<task-slug>", remote: "upstream", remote_sha: "<sha>"}`
 
 #### Scenario: Refuses a remote that is not configured
 
@@ -52,7 +51,7 @@ The plugin SHALL expose `iris:push` as an MCP tool accepting `task_id` (string, 
 #### Scenario: `--force-with-lease` succeeds when remote tracks correctly
 
 - **WHEN** the verb is invoked with `force_with_lease=true` after a `git commit --amend` on the effective branch
-- **THEN** iris runs `git push <effective-remote> <effective-branch> --force-with-lease`, the push succeeds, and the remote's ref advances to the amended SHA
+- **THEN** iris pushes the branch tip with `--force-with-lease`, the push succeeds, and the remote's ref advances to the amended SHA
 
 #### Scenario: Non-fast-forward without `--force-with-lease` errors clearly
 
@@ -68,4 +67,16 @@ The plugin SHALL expose `iris:push` as an MCP tool accepting `task_id` (string, 
 
 - **WHEN** the user runs `iris push <task-id> [--force-with-lease] [--branch <name>] [--remote <name>]` from any shell on the host
 - **THEN** the same `verbs.Push` Go function executes (bypassing the daemon process) and prints the structured result
+
+#### Scenario: Detached worktree never publishes the host checkout
+
+- **GIVEN** the calling worktree is in detached HEAD and the host checkout is on another commit
+- **WHEN** the verb is invoked with `branch="feature-x"`
+- **THEN** the remote receives the tip of `feature-x`
+- **AND** without `branch` the verb refuses, naming the detached HEAD, and pushes nothing
+
+#### Scenario: Unresolvable branch is refused
+
+- **WHEN** `branch` does not name an existing local branch
+- **THEN** iris returns an error naming it and changes no remote ref
 
