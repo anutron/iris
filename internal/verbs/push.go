@@ -70,6 +70,10 @@ func Push(ctx context.Context, client *argus.Client, taskID string, opts PushOpt
 		return nil, fmt.Errorf("refusing to push default branch %q", effective)
 	}
 
+	if err := refuseDogfoodPush(ctx, resolved.SourceRepo, effective); err != nil {
+		return nil, err
+	}
+
 	// Compute the effective remote: use the override when provided, otherwise
 	// fall back to origin.
 	remote := "origin"

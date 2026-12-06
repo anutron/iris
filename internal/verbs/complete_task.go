@@ -82,6 +82,12 @@ func CompleteTask(ctx context.Context, client *argus.Client, taskID string, opts
 		return result, err
 	}
 
+	// Refuse before merging: the composite must reach neither the default
+	// branch nor origin.
+	if err := refuseDogfoodPush(ctx, resolved.SourceRepo, resolved.Branch); err != nil {
+		return result, err
+	}
+
 	// Single lock acquisition covers all three git-mutating sub-steps:
 	// merge, push default branch, delete remote task branch. This
 	// guarantees no other iris verb mutates the source repo between our

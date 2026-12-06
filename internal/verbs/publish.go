@@ -153,6 +153,15 @@ func Publish(ctx context.Context, client *argus.Client, in PublishInput) (*Publi
 		})
 		return nil, err
 	}
+	if in.Push {
+		if err := refuseDogfoodPush(ctx, src, targetBranch); err != nil {
+			writeAudit(AuditEntry{
+				Caller: caller, TargetSourceRepo: src, Mode: "publish", Outcome: "failure",
+				FailureReason: err.Error(),
+			})
+			return nil, err
+		}
+	}
 	// 2e. Capture worktree HEAD now (before lock so we fail fast on a broken worktree).
 	wtSHA, err := runGit(ctx, wt, "rev-parse", "HEAD")
 	if err != nil {
@@ -195,6 +204,17 @@ func Publish(ctx context.Context, client *argus.Client, in PublishInput) (*Publi
 		return nil, err
 	}
 	ctx = context.WithoutCancel(ctx)
+	// The target's name was checked above; the commit being published can
+	// still be a dogfood composite. Under the lock, before any update.
+	if in.Push {
+		if err := refuseDogfoodOnlySource(ctx, src, wtSHA); err != nil {
+			writeAudit(AuditEntry{
+				Caller: caller, TargetSourceRepo: src, Mode: "publish", Outcome: "failure",
+				PrePullSha: preSHA, PostPullSha: preSHA, FailureReason: err.Error(),
+			})
+			return nil, err
+		}
+	}
 	if in.Reset {
 		if out, err := runDeploymentGit(ctx, src, "reset", "--hard", wtSHA); err != nil {
 			reason := fmt.Errorf("git reset --hard %s: %w; log:\n%s", wtSHA, err, out)

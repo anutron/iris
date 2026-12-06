@@ -130,6 +130,12 @@ func ShipFeature(ctx context.Context, client *argus.Client, taskID string, opts 
 		return nil, fmt.Errorf("invalid branch %q (must not begin with '-')", opts.Branch)
 	}
 
+	// A name such as "x:y" passes `rev-parse --verify refs/heads/x:y` (a file
+	// on x) and `git push` reads it as source:destination.
+	if !config.ValidGitBranchName(opts.Branch) {
+		return nil, fmt.Errorf("invalid branch %q (not a branch name)", opts.Branch)
+	}
+
 	// Validate the mode up front so an unsupported via performs no mutation
 	// and never resolves a task.
 	switch opts.Via {
@@ -158,6 +164,10 @@ func ShipFeature(ctx context.Context, client *argus.Client, taskID string, opts 
 		return nil, fmt.Errorf("refusing to ship default branch %q", opts.Branch)
 	}
 
+	if err := refuseDogfoodPush(ctx, target.SourceRepo, opts.Branch); err != nil {
+		return nil, err
+	}
+
 	// The branch must be a real local ref before we touch origin.
 	if _, err := runGit(ctx, target.SourceRepo, "rev-parse", "--verify", "--quiet", "refs/heads/"+opts.Branch); err != nil {
 		return nil, fmt.Errorf("branch %q does not exist locally in %s", opts.Branch, target.SourceRepo)
@@ -167,7 +177,7 @@ func ShipFeature(ctx context.Context, client *argus.Client, taskID string, opts 
 	if err := func() error {
 		mu := lockSourceRepo(target.SourceRepo)
 		defer mu.Unlock()
-		if out, err := runGit(ctx, target.SourceRepo, "push", "origin", opts.Branch); err != nil {
+		if out, err := runGit(ctx, target.SourceRepo, "push", "origin", "refs/heads/"+opts.Branch+":refs/heads/"+opts.Branch); err != nil {
 			return fmt.Errorf("push %s: %w; log:\n%s", opts.Branch, err, out)
 		}
 		return nil

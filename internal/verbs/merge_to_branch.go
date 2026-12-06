@@ -69,6 +69,17 @@ func MergeToBranch(ctx context.Context, client *argus.Client, taskID, targetBran
 	mu := lockSourceRepo(resolved.SourceRepo)
 	defer mu.Unlock()
 
+	// A real run pushes target_branch with source_ref merged into it; a dry
+	// run pushes nothing.
+	if !opts.DryRun {
+		if err := refuseDogfoodPush(ctx, resolved.SourceRepo, targetBranch, sourceRef); err != nil {
+			return nil, err
+		}
+		if err := refuseDogfoodOnlySource(ctx, resolved.SourceRepo, sourceRef); err != nil {
+			return nil, err
+		}
+	}
+
 	if opts.DryRun {
 		return dryRunMergeToBranchLocked(ctx, resolved, targetBranch, sourceRef)
 	}
@@ -142,6 +153,14 @@ func setupScratchWorktree(ctx context.Context, sourceRepo, targetBranch string) 
 		return "", nil, fmt.Errorf("checkout target_branch %s in scratch worktree: %w; log:\n%s", targetBranch, err, out)
 	}
 
+	// A name such as "main-worktree/HEAD" detaches here, yet `git push` would
+	// follow it to another branch. Only a checkout attached to exactly
+	// refs/heads/<target_branch> is acceptable.
+	if head, err := runGit(ctx, tempDir, "symbolic-ref", "--quiet", "HEAD"); err != nil || strings.TrimSpace(head) != "refs/heads/"+targetBranch {
+		cleanup()
+		return "", nil, fmt.Errorf("target_branch %q is not a branch name (pass a plain local or origin branch)", targetBranch)
+	}
+
 	if _, err := runGit(ctx, tempDir, "rev-parse", "--verify", "--quiet", "origin/"+targetBranch); err == nil {
 		if out, err := runGit(ctx, tempDir, "reset", "--hard", "origin/"+targetBranch); err != nil {
 			cleanup()
@@ -185,6 +204,22 @@ func mergeToBranchLocked(ctx context.Context, resolved *ResolvedRepo, targetBran
 		}
 	}()
 
+	// Check again as the merge will see it: after the fetch, and in the scratch
+	// worktree, where names such as ORIG_HEAD differ from the source repo's.
+	// The merge then takes that exact commit, so a ref moving afterwards
+	// cannot change what gets pushed.
+	object, err := runGit(ctx, worktreePath, "rev-parse", "--verify", "--quiet", sourceRef)
+	if err == nil {
+		object, err = runGit(ctx, worktreePath, "rev-parse", "--verify", "--quiet", strings.TrimSpace(object)+"^{commit}")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("merge %s into %s failed: cannot resolve source_ref: %w", sourceRef, targetBranch, err)
+	}
+	sourceSHA := strings.TrimSpace(object)
+	if err := refuseDogfoodOnlySource(ctx, resolved.SourceRepo, sourceSHA); err != nil {
+		return nil, err
+	}
+
 	var logBuf strings.Builder
 
 	mergeArgs := []string{"merge"}
@@ -193,10 +228,12 @@ func mergeToBranchLocked(ctx context.Context, resolved *ResolvedRepo, targetBran
 	} else {
 		mergeArgs = append(mergeArgs, "--ff-only")
 	}
-	if opts.Message != "" {
-		mergeArgs = append(mergeArgs, "-m", opts.Message)
+	// Name the source: git's default message would only show the SHA.
+	message := opts.Message
+	if message == "" {
+		message = fmt.Sprintf("Merge '%s' into %s", sourceRef, targetBranch)
 	}
-	mergeArgs = append(mergeArgs, sourceRef)
+	mergeArgs = append(mergeArgs, "-m", message, sourceSHA)
 
 	mergeStarted = true
 	if out, err := runGitWithEnv(ctx, signingEnv, worktreePath, mergeArgs...); err != nil {
@@ -221,7 +258,7 @@ func mergeToBranchLocked(ctx context.Context, resolved *ResolvedRepo, targetBran
 	}
 	mergeSHA := strings.TrimSpace(sha)
 
-	if out, err := runGit(ctx, worktreePath, "push", "origin", targetBranch); err != nil {
+	if out, err := runGit(ctx, worktreePath, "push", "origin", "refs/heads/"+targetBranch+":refs/heads/"+targetBranch); err != nil {
 		return nil, fmt.Errorf("push %s to origin: %w; log:\n%s", targetBranch, err, out)
 	} else {
 		logBuf.WriteString(out)

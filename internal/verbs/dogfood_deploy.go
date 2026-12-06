@@ -40,7 +40,7 @@ func composeDogfood(ctx context.Context, repo, base, ref string) (string, func()
 	if entry == "" {
 		return "", nil, fmt.Errorf("compose requires an attached host branch")
 	}
-	scratch := fmt.Sprintf("iris-deploy-%d", time.Now().UnixNano())
+	scratch := fmt.Sprintf("%s%d", composeScratchPrefix, time.Now().UnixNano())
 	if out, err := runDeploymentGit(ctx, repo, "checkout", "-b", scratch, base); err != nil {
 		return "", nil, fmt.Errorf("compose checkout: %w; %s", err, out)
 	}
