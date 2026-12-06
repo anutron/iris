@@ -12,8 +12,8 @@ import (
 type PushOptions struct {
 	// ForceWithLease appends --force-with-lease to git push when true.
 	ForceWithLease bool
-	// Branch, when non-empty, overrides the task's resolved branch. The
-	// effective branch is this value; the default-branch refusal applies.
+	// Branch, when non-empty, names the local branch to push instead of the
+	// task's current one; the default-branch refusal applies.
 	Branch string
 	// Remote, when non-empty, overrides the default "origin" target. The
 	// effective remote MUST be a remote already configured in the source
@@ -29,7 +29,9 @@ type PushResult struct {
 	RemoteSHA string `json:"remote_sha"`
 }
 
-// Push pushes the task's branch to origin from the source repo. The
+// Push pushes the tip of the effective local branch (opts.Branch, else the
+// task's current branch), as seen by the calling worktree, to the same name on
+// the remote. The
 // per-source-repo mutex protects against concurrent git mutations.
 //
 // Safety: refuses to push the default branch (master/main). The verb is
@@ -54,6 +56,9 @@ func Push(ctx context.Context, client *argus.Client, taskID string, opts PushOpt
 
 	if effective == "" {
 		return nil, fmt.Errorf("task has no current branch")
+	}
+	if opts.Branch == "" && effective == "HEAD" {
+		return nil, fmt.Errorf("task worktree %s is in detached HEAD; pass branch to name the local branch to push", resolved.WorktreePath)
 	}
 	// Reject a leading '-' so a caller-supplied branch override cannot smuggle
 	// flags into git (e.g. `--upload-pack=evil`). Real branch names never begin
@@ -88,15 +93,16 @@ func Push(ctx context.Context, client *argus.Client, taskID string, opts PushOpt
 		return nil, fmt.Errorf("unknown git remote %q in source repo %s", remote, resolved.SourceRepo)
 	}
 
-	// Push resolved.Branch (the task's actual, always-current work) as the
-	// source, naming it effective (the possibly-overridden name) on the
-	// remote. A bare `push <remote> <effective>` would instead read
-	// whatever local ref is literally named <effective> in the shared
-	// source repo — which, under a branch= override, can be a stale,
-	// unrelated ref left over from other tasks, silently publishing the
-	// wrong commit while still reporting success.
-	refspec := resolved.Branch + ":" + effective
-	pushArgs := []string{"push", remote, refspec}
+	// Pin the exact commit from the worktree, then push that object ID. The
+	// push runs in the source repo, where a symbolic source such as HEAD would
+	// mean the host checkout. show-ref matches only an existing branch, never a
+	// tag or revision expression.
+	out, err := runGit(ctx, resolved.WorktreePath, "show-ref", "--verify", "--hash", "refs/heads/"+effective)
+	if err != nil {
+		return nil, fmt.Errorf("cannot resolve local branch %q in %s; nothing was pushed", effective, resolved.WorktreePath)
+	}
+	sha := strings.TrimSpace(out)
+	pushArgs := []string{"push", remote, sha + ":refs/heads/" + effective}
 	if opts.ForceWithLease {
 		pushArgs = append(pushArgs, "--force-with-lease")
 	}
@@ -110,23 +116,10 @@ func Push(ctx context.Context, client *argus.Client, taskID string, opts PushOpt
 		return nil, fmt.Errorf("push %s to %s: %w; log:\n%s", effective, remote, err, out)
 	}
 
-	// The push already landed at this point. Reading back its resulting SHA
-	// is detached from ctx the same way: a caller's context dying in the
-	// same instant the push completes must not turn a genuine success into
-	// a reported failure. This read is local and fast regardless of network
-	// conditions, so it gets a small fixed grace period rather than the
-	// configurable git_transfer_timeout_seconds.
-	readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), postTransferReadTimeout)
-	defer readCancel()
-	sha, err := runGit(readCtx, resolved.SourceRepo, "rev-parse", remote+"/"+effective)
-	if err != nil {
-		return nil, fmt.Errorf("rev-parse %s/%s: %w", remote, effective, err)
-	}
-
 	return &PushResult{
 		Pushed:    true,
 		Branch:    effective,
 		Remote:    remote,
-		RemoteSHA: strings.TrimSpace(sha),
+		RemoteSHA: sha,
 	}, nil
 }

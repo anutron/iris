@@ -892,6 +892,18 @@ func (m *leaseMachine) Tick() {
 		return // busy / unreachable: defer
 	}
 
+	// A check-in sent before the due time (a waiter joined) is only a heads-up:
+	// it starts no reply window. At the due time it is replaced by the real one.
+	if !h.CheckinSentAt.IsZero() && h.CheckinSentAt.Before(m.nextCheckinAt()) {
+		if now.Before(m.nextCheckinAt()) {
+			return
+		}
+		m.cancelNotices(h.TaskID, leaseMsgCheckin)
+		h.PendingDeliveries = nil
+		h.CheckinDeliveryState = ""
+		h.CheckinSentAt = time.Time{}
+	}
+
 	// A delivered check-in awaits a reply.
 	if !h.CheckinSentAt.IsZero() {
 		switch {
@@ -952,7 +964,9 @@ func RecoverLeaseAfterRestart(st *LeaseState, startup time.Time, cfg config.Dogf
 			h.ReleaseAt = floor
 		}
 	}
-	if !h.CheckinSentAt.IsZero() && h.CheckinSentAt.Before(startup) {
+	due := h.LastContactAt.Add(time.Duration(cfg.WarmerSeconds) * time.Second)
+	// An early heads-up check-in has no reply window to restart.
+	if !h.CheckinSentAt.Before(due) && h.CheckinSentAt.Before(startup) {
 		h.CheckinSentAt = startup
 	}
 }
