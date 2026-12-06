@@ -206,11 +206,17 @@ func mergeToBranchLocked(ctx context.Context, resolved *ResolvedRepo, targetBran
 
 	// Check again as the merge will see it: after the fetch, and in the scratch
 	// worktree, where names such as ORIG_HEAD differ from the source repo's.
+	// The merge then takes that exact commit, so a ref moving afterwards
+	// cannot change what gets pushed.
 	object, err := runGit(ctx, worktreePath, "rev-parse", "--verify", "--quiet", sourceRef)
+	if err == nil {
+		object, err = runGit(ctx, worktreePath, "rev-parse", "--verify", "--quiet", strings.TrimSpace(object)+"^{commit}")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("merge %s into %s failed: cannot resolve source_ref: %w", sourceRef, targetBranch, err)
 	}
-	if err := refuseDogfoodOnlySource(ctx, resolved.SourceRepo, strings.TrimSpace(object)); err != nil {
+	sourceSHA := strings.TrimSpace(object)
+	if err := refuseDogfoodOnlySource(ctx, resolved.SourceRepo, sourceSHA); err != nil {
 		return nil, err
 	}
 
@@ -222,10 +228,12 @@ func mergeToBranchLocked(ctx context.Context, resolved *ResolvedRepo, targetBran
 	} else {
 		mergeArgs = append(mergeArgs, "--ff-only")
 	}
-	if opts.Message != "" {
-		mergeArgs = append(mergeArgs, "-m", opts.Message)
+	// Name the source: git's default message would only show the SHA.
+	message := opts.Message
+	if message == "" {
+		message = fmt.Sprintf("Merge '%s' into %s", sourceRef, targetBranch)
 	}
-	mergeArgs = append(mergeArgs, sourceRef)
+	mergeArgs = append(mergeArgs, "-m", message, sourceSHA)
 
 	mergeStarted = true
 	if out, err := runGitWithEnv(ctx, signingEnv, worktreePath, mergeArgs...); err != nil {
