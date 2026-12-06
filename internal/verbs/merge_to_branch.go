@@ -204,6 +204,16 @@ func mergeToBranchLocked(ctx context.Context, resolved *ResolvedRepo, targetBran
 		}
 	}()
 
+	// Check again as the merge will see it: after the fetch, and in the scratch
+	// worktree, where names such as ORIG_HEAD differ from the source repo's.
+	object, err := runGit(ctx, worktreePath, "rev-parse", "--verify", "--quiet", sourceRef)
+	if err != nil {
+		return nil, fmt.Errorf("merge %s into %s failed: cannot resolve source_ref: %w", sourceRef, targetBranch, err)
+	}
+	if err := refuseDogfoodOnlySource(ctx, resolved.SourceRepo, strings.TrimSpace(object)); err != nil {
+		return nil, err
+	}
+
 	var logBuf strings.Builder
 
 	mergeArgs := []string{"merge"}

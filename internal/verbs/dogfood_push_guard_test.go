@@ -228,6 +228,23 @@ func TestMergeToBranch_RefusesDogfood(t *testing.T) {
 	}
 }
 
+// ORIG_HEAD is per worktree: unset on the host, but in the scratch worktree it
+// names the local target tip that the reset to origin just left.
+func TestMergeToBranch_ChecksWhatTheMergeResolves(t *testing.T) {
+	src, wt, bare, composite := setupGuardRepo(t, "guard-resolve")
+	client := stubArgus(t, src, wt)
+	g := gitRunner(t)
+	g(src, "branch", "integration", "main")
+	g(src, "push", "origin", "integration")
+	g(src, "branch", "-f", "integration", composite)
+	before := allRefs(t, bare)
+	_, err := MergeToBranch(context.Background(), client, "task-push", "integration", "ORIG_HEAD", MergeOptions{NoFF: true})
+	assertDogfoodPushRefused(t, err)
+	if allRefs(t, bare) != before {
+		t.Fatal("the composite reached origin")
+	}
+}
+
 func TestCompleteTask_RefusesDogfoodTaskBranch(t *testing.T) {
 	src, wt, bare := setupRepoWithBareAndWorktree(t, "guard-complete")
 	client := stubArgus(t, src, wt)
