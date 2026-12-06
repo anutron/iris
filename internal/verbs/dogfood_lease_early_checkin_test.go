@@ -14,7 +14,10 @@ func TestLease_QueueJoinDoesNotShortenCheckinDeadline(t *testing.T) {
 	h.take()
 	h.advance(101 * time.Second)
 	h.claim("B", 0)
-	h.wantKinds("checkin:A") // heads-up that someone is waiting
+	early := h.take() // heads-up that someone is waiting
+	if len(early) != 1 || early[0].Kind != "checkin" || early[0].TaskID != "A" {
+		t.Fatalf("early notice = %v", kindsOf(early))
+	}
 	h.advance(5 * time.Second)
 	h.claim("C", 0)
 	h.wantQueue("B", "C")
@@ -33,6 +36,9 @@ func TestLease_QueueJoinDoesNotShortenCheckinDeadline(t *testing.T) {
 	h.now = due
 	h.tick()
 	h.wantKinds("checkin:A") // the due check-in; its reply window starts now
+	if !cancelled(h.cans, early[0].DeliveryID) {
+		t.Fatalf("early notice not cancelled: %+v", h.cans)
+	}
 	h.advance(29 * time.Second)
 	h.wantKinds()
 	h.advance(time.Second)

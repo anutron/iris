@@ -274,7 +274,7 @@ Iris SHALL treat these holder actions as contact:
 - an `iris_dogfood_claim` call
 - the start and the end of an `iris_set_dogfood` call
 
-Granting the lease SHALL also count as contact. When `warmer_seconds` have passed since the holder's last contact and no check-in is outstanding, iris SHALL apply the liveness rules and, unless the holder is released as dead, send the holder a check-in. The check-in SHALL ask whether the holder is still using dogfood and name `iris_dogfood_renew` (yes) and `iris_dogfood_release` (done). When someone is queued, the check-in SHALL say how many are waiting. A new task joining the queue SHALL trigger an immediate check-in on the holder, unless one is already outstanding.
+Granting the lease SHALL also count as contact. When `warmer_seconds` have passed since the holder's last contact and no check-in is outstanding, iris SHALL apply the liveness rules and, unless the holder is released as dead, send the holder a check-in. The check-in SHALL ask whether the holder is still using dogfood and name `iris_dogfood_renew` (yes) and `iris_dogfood_release` (done). When someone is queued, the check-in SHALL say how many are waiting. A new task joining the queue SHALL trigger an immediate check-in on the holder, unless one is already outstanding. A check-in is "due" when it is sent at or after the last contact plus `warmer_seconds`. A check-in sent earlier is only a notice that someone is waiting: it SHALL NOT start a reply window. At the due time iris SHALL cancel it if still pending and send the due check-in.
 
 #### Scenario: Check-in sent after the warmer interval
 
@@ -288,9 +288,15 @@ Granting the lease SHALL also count as contact. When `warmer_seconds` have passe
 - **WHEN** `A` calls `iris_set_dogfood`
 - **THEN** the warmer clock restarts from that call and no check-in is sent at the original deadline
 
+#### Scenario: A queue join does not move the check-in deadline
+
+- **GIVEN** `A` was granted the lease at 08:42:49 with `warmer_seconds = 600`
+- **WHEN** `B` and then `C` join the queue before 08:52:49 and `A` stays silent
+- **THEN** `A` keeps the lease until the check-in due at 08:52:49 has been sent and its reply window and final warning have both elapsed
+
 ### Requirement: Release on silence only when someone is waiting
 
-When the queue is non-empty and the holder has made no contact for `grace_seconds` after a delivered check-in, iris SHALL apply the liveness rules:
+When the queue is non-empty and the holder has made no contact for `grace_seconds` after a delivered due check-in, iris SHALL apply the liveness rules:
 
 - If the holder is dead, iris SHALL release it immediately.
 - If the holder is busy, iris SHALL defer.
@@ -303,7 +309,7 @@ When the queue is empty, a missed check-in SHALL NOT release the lease, and no f
 #### Scenario: Aaron's script — silence with a waiter hands the lease over
 
 - **GIVEN** `A` holds the lease, `B` is queued, and both have live bridges
-- **WHEN** iris sends `A` a check-in, `A` stays silent (`busy=false`, `needs_input=false`) for 30 seconds, iris sends "releasing in 30s", and `A` stays silent another 30 seconds
+- **WHEN** iris sends `A` its due check-in, `A` stays silent (`busy=false`, `needs_input=false`) for 30 seconds, iris sends "releasing in 30s", and `A` stays silent another 30 seconds
 - **THEN** iris releases `A`, messages `A` that the lease was released, makes `B` the holder, and messages `B` that dogfood is theirs with a 10-minute timer
 
 #### Scenario: Silence with nobody waiting does not release
@@ -440,7 +446,7 @@ Iris SHALL persist each lease as `dogfood-lease.json` in the same per-source-rep
 - the ordered queue, including each entry's optional full resolved requested `sha`; a missing field SHALL preserve legacy task-only behavior
 - the last 20 lease transitions as history
 
-Iris SHALL write the file atomically (write a temp file, then rename) on every state change. On startup iris SHALL load every persisted lease and resume its timers. An iris restart SHALL NOT count as holder silence: any outstanding check-in's reply window and any scheduled release SHALL be restarted from the startup time. The holder's last-contact time SHALL be kept unchanged, so the idle-release cap still holds across restarts.
+Iris SHALL write the file atomically (write a temp file, then rename) on every state change. On startup iris SHALL load every persisted lease and resume its timers. An iris restart SHALL NOT count as holder silence: any outstanding due check-in's reply window and any scheduled release SHALL be restarted from the startup time. The holder's last-contact time SHALL be kept unchanged, so the idle-release cap still holds across restarts.
 
 #### Scenario: Lease survives an iris restart
 
@@ -459,6 +465,12 @@ Iris SHALL write the file atomically (write a temp file, then rename) on every s
 - **GIVEN** `B` is queued requiring full commit `S`
 - **WHEN** iris restarts and a deployment contains `S`
 - **THEN** iris can satisfy `B` using the persisted SHA without resolving the original ref again
+
+#### Scenario: Restart does not make an early check-in due
+
+- **GIVEN** `A` has only the notice sent when `B` joined, before its check-in was due
+- **WHEN** iris restarts after the due time
+- **THEN** iris sends the due check-in and starts the reply window from it
 
 ### Requirement: Configurable lease timers
 
