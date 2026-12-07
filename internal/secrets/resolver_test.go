@@ -614,6 +614,9 @@ func TestResolveEnv_KeychainAndOpSourcesNeverInvokeRealBinaries(t *testing.T) {
 	wantSet := map[string]bool{
 		"FROM_KEYCHAIN=keychain-fake-value": false,
 		"FROM_OP=op-fake-value":             false,
+		// The resolved [secrets.op] bootstrap is exported too, so `op`
+		// calls in the subprocess never fall back to desktop-app auth.
+		"OP_SERVICE_ACCOUNT_TOKEN=keychain-fake-value": false,
 	}
 	for _, entry := range got {
 		if _, ok := wantSet[entry]; !ok {

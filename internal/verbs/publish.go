@@ -302,7 +302,7 @@ func Publish(ctx context.Context, client *argus.Client, in PublishInput) (*Publi
 
 	// [deploy] pre hook (before build; failure aborts, nothing changed past the
 	// git update). Hooks run in the source checkout now at the published SHA.
-	dr, err := newDeployRun(doc.Deploy, src, postSHA)
+	dr, err := newDeployRun(ctx, doc.Deploy, src, postSHA, localSecrets)
 	if err != nil {
 		writeAudit(AuditEntry{
 			Caller: caller, TargetSourceRepo: src, Mode: "publish", Outcome: "failure",

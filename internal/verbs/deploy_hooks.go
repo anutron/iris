@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/anutron/iris/internal/config"
+	"github.com/anutron/iris/internal/secrets"
 )
 
 // Hook outcome statuses reported in DeployReport.
@@ -70,8 +71,10 @@ type deployRun struct {
 }
 
 // newDeployRun creates the per-deploy directory and report. Returns (nil, nil)
-// when no hook is configured.
-func newDeployRun(cfg *config.DeployBlock, repo, sha string) (*deployRun, error) {
+// when no hook is configured. sc is the source repo's local `[secrets]`
+// overlay: its `[secrets.op]` bootstrap is exported into every hook's
+// environment (see secrets.BootstrapEnv); a failed resolve leaves it unset.
+func newDeployRun(ctx context.Context, cfg *config.DeployBlock, repo, sha string, sc config.SecretsBlock) (*deployRun, error) {
 	if !cfg.Configured() {
 		return nil, nil
 	}
@@ -98,11 +101,11 @@ func newDeployRun(cfg *config.DeployBlock, repo, sha string) (*deployRun, error)
 	d := &deployRun{
 		cfg: cfg, repo: repo,
 		timeout: time.Duration(cfg.ResolvedTimeoutSeconds()) * time.Second,
-		env: []string{
+		env: append([]string{
 			"IRIS_DEPLOY_DIR=" + dir,
 			"IRIS_DEPLOY_ID=" + id,
 			"IRIS_DEPLOY_SHA=" + sha,
-		},
+		}, secrets.BootstrapEnv(ctx, sc, nil)...),
 	}
 	d.Report = DeployReport{
 		ID: id, Dir: dir, SHA: sha, Status: DeployOK,

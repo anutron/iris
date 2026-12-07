@@ -15,6 +15,7 @@ import (
 	"github.com/anutron/iris/internal/argus"
 	"github.com/anutron/iris/internal/config"
 	"github.com/anutron/iris/internal/hostexec"
+	"github.com/anutron/iris/internal/secrets"
 )
 
 // MergeToBranchResult is the structured success payload for
@@ -381,6 +382,11 @@ func runMergeToBranchPostMergeHook(ctx context.Context, resolved *ResolvedRepo, 
 		"IRIS_SOURCE_REF="+sourceRef,
 		"IRIS_MERGE_SHA="+mergeSHA,
 	)
+	// Export the source repo's `[secrets.op]` bootstrap so an `op` call in
+	// the hook authenticates as the service account instead of prompting.
+	// Secrets are per-developer and live only in the source repo's
+	// .iris.local.toml.
+	cmd.Env = append(cmd.Env, secrets.BootstrapEnv(ctx, config.PeekLocalSecrets(resolved.SourceRepo), nil)...)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

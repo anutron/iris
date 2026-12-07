@@ -162,7 +162,11 @@ func RunChecks(ctx context.Context, client *argus.Client, taskID string, opts Ru
 			"errors", overlay.ValidationErrors,
 		)
 	case overlay.Doc == nil:
-		// No .iris.toml at all — the normal, unconfigured case. Silent.
+		// No .iris.toml at all — the normal, unconfigured case. The
+		// developer-local [secrets] may still exist on its own (e.g. a
+		// [secrets.op] bootstrap that keeps `op` from prompting), so peek it
+		// directly; a missing file is silent.
+		secretsBlock = config.PeekLocalSecrets(resolved.SourceRepo)
 	default:
 		secretsBlock = overlay.Doc.Secrets
 	}
