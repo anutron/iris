@@ -138,6 +138,18 @@ Check results returned inline or through `iris_run_result` keep `{command, exit_
 
 Full check logs are stored byte-for-byte with private permissions under the host user cache's `iris/check-logs/` directory (on macOS, `~/Library/Caches/iris/check-logs/`). They survive run-result expiry and daemon restarts, and require manual deletion. The returned host path may be outside an agent's sandbox. Failure to save the full log returns an explicit error. All encoded callback responses are capped at 1 MiB; oversized responses from other tools return a clear MCP size error before Argus's 4 MiB proxy limit can truncate the JSON.
 
+### 1Password service-account bootstrap for project commands
+
+When a source repo's `.iris.local.toml` configures `[secrets.op]`, iris resolves `bootstrap_source` and exports it under `bootstrap_target` into every command it runs for that repo: the `[build]` command, the `exec` restart command, `run_checks`, `run_build`, and the `[pre_flight]`, `[verify]`, `[deploy]` and `[post_merge]` hooks. An `op` call anywhere beneath those commands (a project script, a dev server, a tool it spawns) then authenticates as the service account instead of popping the 1Password "Allow … to get CLI access" dialog. That dialog times out when nobody is at the machine.
+
+```toml
+[secrets.op]
+bootstrap_source = "keychain://op-service-account"
+bootstrap_target = "OP_SERVICE_ACCOUNT_TOKEN"
+```
+
+The token goes only into those child processes. It is never set on iris itself and never logged. An explicit value wins: if `[secrets.env]` maps the same variable, or `[build].env` sets it for the build, iris leaves that value alone. If the bootstrap fails to resolve, the variable stays unset, iris logs a warning naming the variable and source, and the command still runs.
+
 ### Unattended GitHub push and fetch
 
 To opt a source repo into HTTPS token authentication, set this top-level line in its gitignored `.iris.local.toml` (before any table headers):

@@ -204,7 +204,11 @@ type SecretsBlock struct {
 
 // OpSecretConfig configures the `op` scheme resolver's bootstrap step: it
 // must obtain its own credential (typically OP_SERVICE_ACCOUNT_TOKEN) from
-// somewhere before it can run `op read`.
+// somewhere before it can run `op read`. When both fields are set, the same
+// credential is also exported into every subprocess iris runs on the
+// project's behalf (see internal/secrets.BootstrapEnv), so `op` calls inside
+// builds, restarts, checks and hooks never fall back to the interactive
+// 1Password desktop-app prompt.
 type OpSecretConfig struct {
 	// BootstrapSource is a secret source descriptor resolved through the
 	// same registry `Resolve` function (typically `keychain://...`, but any
@@ -212,8 +216,11 @@ type OpSecretConfig struct {
 	BootstrapSource string `toml:"bootstrap_source" json:"bootstrap_source,omitempty"`
 
 	// BootstrapTarget is the environment variable name the resolved
-	// bootstrap credential is set under, scoped only to the `op`
-	// subprocess's own environment (e.g. "OP_SERVICE_ACCOUNT_TOKEN").
+	// bootstrap credential is set under (e.g. "OP_SERVICE_ACCOUNT_TOKEN"):
+	// in iris's own `op read` subprocess and in every project subprocess
+	// (build, restart, checks, hooks) — always the child's environment,
+	// never iris's own. An explicit value for the same variable
+	// (`[secrets.env]`, or `[build].env` for the build) wins.
 	BootstrapTarget string `toml:"bootstrap_target" json:"bootstrap_target,omitempty"`
 }
 

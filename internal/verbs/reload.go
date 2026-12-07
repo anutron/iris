@@ -362,12 +362,23 @@ func Reload(ctx context.Context, client *argus.Client, in ReloadInput) (*ReloadR
 	}
 	warnings = append(warnings, tomlWarnings...)
 
-	// 7. [pre_flight] hook — runs against the freshly-pulled tree (reading the
+	// 7. Peek the source repo's local `[secrets]` overlay (.iris.local.toml
+	// only — never the shared file just loaded above). Fetched once and
+	// reused for every project subprocess below: [pre_flight], [deploy],
+	// build, restart and [verify] all receive the `[secrets.op]` bootstrap
+	// export, and build/exec-restart also receive `[secrets.env]`. A secret
+	// still resolves fresh, at the point of use, inside whichever call execs
+	// the subprocess. A missing or malformed local file yields the zero value
+	// here (silently for missing, with a logged warning for malformed) and
+	// never blocks the reload.
+	localSecrets := config.PeekLocalSecrets(target.SourceRepo)
+
+	// 7a. [pre_flight] hook — runs against the freshly-pulled tree (reading the
 	// hook definition from the post-pull config), after validation and before
 	// the build. On failure nothing is built or restarted.
 	var preFlightOutput string
 	if doc.PreFlight != nil {
-		out, err := runHook(ctx, target.SourceRepo, *doc.PreFlight, config.DefaultHookTimeoutSeconds)
+		out, err := runHook(ctx, target.SourceRepo, *doc.PreFlight, config.DefaultHookTimeoutSeconds, localSecrets)
 		preFlightOutput = out
 		if err != nil {
 			err = fmt.Errorf("pre_flight hook failed: %w; output:\n%s", err, out)
@@ -385,7 +396,7 @@ func Reload(ctx context.Context, client *argus.Client, in ReloadInput) (*ReloadR
 	// 7b. [deploy] pre hook — after [pre_flight], before build. A failure
 	// aborts with nothing changed. Later build/restart/post failures run the
 	// rollback hook. Absent [deploy] hooks => dr is nil and every call is a no-op.
-	dr, err := newDeployRun(doc.Deploy, target.SourceRepo, postPullSha)
+	dr, err := newDeployRun(ctx, doc.Deploy, target.SourceRepo, postPullSha, localSecrets)
 	if err != nil {
 		writeAudit(AuditEntry{
 			Caller: caller, TargetSourceRepo: target.SourceRepo, Mode: mode,
@@ -415,16 +426,6 @@ func Reload(ctx context.Context, client *argus.Client, in ReloadInput) (*ReloadR
 	if err := dr.Pre(ctx); err != nil {
 		return deployFailed(err, "", "", false)
 	}
-
-	// 7a. Peek the source repo's local `[secrets]` overlay (.iris.local.toml
-	// only — never the shared file just loaded above). Fetched once and
-	// reused for both the build and restart steps below, matching the
-	// add-secrets-resolver design: a secret resolves fresh, at the point of
-	// use, inside whichever call actually execs the subprocess that needs
-	// it. A missing or malformed local file yields the zero value here
-	// (silently for missing, with a logged warning for malformed) and never
-	// blocks the reload.
-	localSecrets := config.PeekLocalSecrets(target.SourceRepo)
 
 	// 8. Build
 	buildOutput, err := runBuildBlock(ctx, target.SourceRepo, doc.Build, localSecrets)
@@ -477,7 +478,7 @@ func Reload(ctx context.Context, client *argus.Client, in ReloadInput) (*ReloadR
 	// 9. [verify] (cross only)
 	var verifyOutput string
 	if !isSelf && doc.Verify != nil {
-		out, vErr := runHook(ctx, target.SourceRepo, *doc.Verify, config.DefaultVerifyTimeoutSeconds)
+		out, vErr := runHook(ctx, target.SourceRepo, *doc.Verify, config.DefaultVerifyTimeoutSeconds, localSecrets)
 		verifyOutput = out
 		if vErr != nil {
 			err = fmt.Errorf("verify hook failed: %w; output:\n%s", vErr, out)
@@ -636,7 +637,11 @@ func porcelainStatusPath(line string) string {
 	return line[3:]
 }
 
-func runHook(ctx context.Context, sourceRepo string, hook config.HookBlock, defaultSec int) (string, error) {
+// runHook runs a [pre_flight] or [verify] hook. sc is the source repo's
+// local `[secrets]` overlay; only its `[secrets.op]` bootstrap is exported
+// into the hook's environment (see secrets.BootstrapEnv) — `[secrets.env]`
+// keeps its build/restart/check scope.
+func runHook(ctx context.Context, sourceRepo string, hook config.HookBlock, defaultSec int, sc config.SecretsBlock) (string, error) {
 	if len(hook.Command) == 0 {
 		return "", nil
 	}
@@ -644,7 +649,8 @@ func runHook(ctx context.Context, sourceRepo string, hook config.HookBlock, defa
 	hookCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := hostexec.CommandContext(hookCtx, nil, hook.Command[0], hook.Command[1:]...)
+	env := append(os.Environ(), secrets.BootstrapEnv(ctx, sc, nil)...)
+	cmd := hostexec.CommandContext(hookCtx, env, hook.Command[0], hook.Command[1:]...)
 	cmd.Dir = sourceRepo
 	if hook.WorkingDirectory != "" {
 		cmd.Dir = filepath.Join(sourceRepo, hook.WorkingDirectory)
@@ -677,15 +683,17 @@ func runHook(ctx context.Context, sourceRepo string, hook config.HookBlock, defa
 // the source repo's local `[secrets]` overlay (see config.PeekLocalSecrets);
 // every resolvable `[secrets.env]` mapping is appended onto cmd.Env AFTER
 // mergedEnv's static `[build].env` entries — distinct from, but ending up
-// alongside, those static entries in the same subprocess environment. This
-// is one of the four secrets-injection call sites covering iris:reload and
-// iris:publish (both call this function directly).
+// alongside, those static entries in the same subprocess environment. The
+// `[secrets.op]` bootstrap export is appended too, unless `[build].env`
+// sets its target explicitly (explicit config wins). This is one of the
+// secrets-injection call sites covering iris:reload and iris:publish (both
+// call this function directly).
 func runBuildBlock(ctx context.Context, sourceRepo string, b config.BuildBlock, sc config.SecretsBlock) (string, error) {
 	timeout := time.Duration(b.ResolvedTimeoutSeconds()) * time.Second
 	buildCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := hostexec.CommandContext(buildCtx, append(mergedEnv(b.Env), secrets.ResolveEnv(ctx, sc)...), b.Command[0], b.Command[1:]...)
+	cmd := hostexec.CommandContext(buildCtx, append(mergedEnv(b.Env), secrets.ResolveEnvPreserving(ctx, sc, b.Env)...), b.Command[0], b.Command[1:]...)
 	cmd.Dir = filepath.Join(sourceRepo, b.ResolvedWorkingDirectory())
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 

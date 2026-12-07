@@ -3,8 +3,16 @@
 // string defaulting to env://) is dispatched to a scheme-specific resolver,
 // with process-lifetime success-only memoization in front of the whole
 // thing. A secret is resolved fresh, at the point of use, and injected only
-// into the one subprocess's own environment it was resolved for — never via
+// into the environment of the subprocess it was resolved for — never via
 // os.Setenv on iris's own process.
+//
+// The one value that travels further is the `[secrets.op]` bootstrap
+// credential (typically OP_SERVICE_ACCOUNT_TOKEN): BootstrapEnv exports it
+// into EVERY subprocess iris runs on a project's behalf (build, restart,
+// checks and every hook), not just iris's own `op read`. Without it, any
+// `op` call beneath those subprocesses falls back to 1Password desktop-app
+// auth and blocks on an interactive approval dialog. See
+// openspec/changes/archive/2026-12-07-export-op-bootstrap-to-hooks/design.md.
 //
 // See openspec/changes/add-secrets-resolver/design.md for the full
 // rationale. This package is a deliberate, adapted port of argus's own
@@ -166,17 +174,19 @@ func keychainSchemeResolve(ctx context.Context, rest string) (string, bool) {
 // resolve fails, or bootstrap_source is empty (i.e. [secrets.op] is
 // unconfigured), the op:// resolve fails immediately and `op read` is never
 // even attempted. On a successful bootstrap, the resolved credential is set
-// under bootstrap_target ONLY in the `op read` subprocess's own environment
-// (via secretSubprocessRunner's extraEnv param) — never via os.Setenv on
-// iris's own process.
+// under bootstrap_target in the `op read` subprocess's own environment (via
+// secretSubprocessRunner's extraEnv param) — never via os.Setenv on iris's
+// own process. (BootstrapEnv separately exports the same credential into
+// project subprocesses.)
 //
-// config validation (internal/config's (*SecretsBlock).validate) already
-// rejects a bootstrap_source that itself begins with "op://" — this
-// function does not re-check that itself, but does not assume the invalid
-// state is unreachable either; it simply calls resolve exactly as it would
-// for any other scheme, matching the "no special case" design decision.
+// config validation (internal/config's (*SecretsBlock).validate) rejects a
+// bootstrap_source that itself begins with "op://", but callers such as
+// config.PeekLocalSecrets hand over unvalidated blocks. Resolving such a
+// source would recurse into this function forever (failures are never
+// memoized) and overflow the stack, killing the daemon — so it is refused
+// here as a failed resolve.
 func opSchemeResolve(ctx context.Context, sc config.SecretsBlock, rest string) (string, bool) {
-	if sc.Op.BootstrapSource == "" {
+	if sc.Op.BootstrapSource == "" || strings.HasPrefix(sc.Op.BootstrapSource, "op://") {
 		return "", false
 	}
 	bootstrap, ok := resolve(ctx, sc, sc.Op.BootstrapSource)
@@ -195,7 +205,10 @@ func opSchemeResolve(ctx context.Context, sc config.SecretsBlock, rest string) (
 }
 
 // ResolveEnv resolves every `[secrets.env]` mapping in sc, returning
-// ready-to-append "TARGET=value" strings for every source that resolves.
+// ready-to-append "TARGET=value" strings for every source that resolves,
+// followed by the `[secrets.op]` bootstrap export (see BootstrapEnv). A
+// `[secrets.env]` mapping for the bootstrap target is the explicit value and
+// suppresses the bootstrap export.
 // This is the ONE shared helper every wiring call site (RunBuild, RunChecks,
 // runBuildBlock, dispatchRestart) appends onto its own cmd.Env — never four
 // copies of the same resolve-and-log loop. ctx is threaded through to any
@@ -210,6 +223,15 @@ func opSchemeResolve(ctx context.Context, sc config.SecretsBlock, rest string) (
 // [secrets] configuration is always a safe no-op for the caller's
 // build/check/restart to proceed with.
 func ResolveEnv(ctx context.Context, sc config.SecretsBlock) []string {
+	return ResolveEnvPreserving(ctx, sc, nil)
+}
+
+// ResolveEnvPreserving is ResolveEnv for a subprocess whose own configured
+// environment already sets some variables explicitly (e.g. `[build].env`):
+// the bootstrap export is skipped when explicit names its target. explicit
+// never suppresses a `[secrets.env]` mapping — that precedence is
+// unchanged.
+func ResolveEnvPreserving(ctx context.Context, sc config.SecretsBlock, explicit map[string]string) []string {
 	var out []string
 	for target, source := range sc.Env {
 		v, ok := resolve(ctx, sc, source)
@@ -222,7 +244,51 @@ func ResolveEnv(ctx context.Context, sc config.SecretsBlock) []string {
 		}
 		out = append(out, target+"="+v)
 	}
+	if _, mapped := sc.Env[sc.Op.BootstrapTarget]; !mapped {
+		out = append(out, BootstrapEnv(ctx, sc, explicit)...)
+	}
 	return out
+}
+
+// BootstrapEnv returns the `[secrets.op]` bootstrap credential as a
+// ready-to-append "TARGET=value" entry for a project subprocess's
+// environment, so an `op` call anywhere beneath that subprocess
+// authenticates as the configured service account instead of prompting for
+// 1Password desktop-app approval.
+//
+// It returns nil, without resolving anything, when the bootstrap is
+// unconfigured (bootstrap_source or bootstrap_target empty) or when explicit
+// already sets bootstrap_target — an explicit value in the subprocess's own
+// configured environment always wins. A `[secrets.env]` mapping for
+// bootstrap_target is likewise explicit: its source is exported in place of
+// bootstrap_source, so every subprocess sees the same value. A value merely
+// inherited from iris's own process environment is not explicit; appending
+// the result after os.Environ() overrides it.
+//
+// A failed or blank resolve returns nil and logs a warning naming only the
+// target and source descriptor (fail-soft: the caller's subprocess still
+// runs). A successful resolve is memoized by resolve and never logged. The
+// value is only ever returned for a child's env — never os.Setenv'd.
+func BootstrapEnv(ctx context.Context, sc config.SecretsBlock, explicit map[string]string) []string {
+	target, source := sc.Op.BootstrapTarget, sc.Op.BootstrapSource
+	if target == "" || source == "" {
+		return nil
+	}
+	if _, set := explicit[target]; set {
+		return nil
+	}
+	if mapped, ok := sc.Env[target]; ok {
+		source = mapped
+	}
+	v, ok := resolve(ctx, sc, source)
+	if !ok || strings.TrimSpace(v) == "" {
+		slog.Warn("op bootstrap failed to resolve; leaving target variable unset",
+			"target", target,
+			"source", source,
+		)
+		return nil
+	}
+	return []string{target + "=" + v}
 }
 
 // --- injectable subprocess execution seam -----------------------------------

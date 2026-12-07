@@ -57,7 +57,7 @@ func TestHostCommandsFindGoTools(t *testing.T) {
 			return runBuildBlock(ctx, src, config.BuildBlock{Command: []string{"gotestsum"}, Env: map[string]string{"IRIS_PATH_MARKER": "overlay", "PATH": systemBin}}, config.SecretsBlock{})
 		}, "go-tool:overlay"},
 		{"hook", func() (string, error) {
-			return runHook(ctx, src, config.HookBlock{Command: []string{"gotestsum"}}, 10)
+			return runHook(ctx, src, config.HookBlock{Command: []string{"gotestsum"}}, 10, config.SecretsBlock{})
 		}, "go-tool:inherited"},
 		{"exec restart", func() (string, error) {
 			out, _, err := dispatchRestart(ctx, config.RestartBlock{Mechanism: config.MechanismExec, Command: []string{"gotestsum"}}, false, config.SecretsBlock{})

@@ -42,6 +42,7 @@ but emits a warning:
 | `git_transfer_timeout_seconds` | shared → `.iris.toml` | how long a single `push`/`fetch` git transfer runs under iris's own deadline before giving up (default 300, non-negative) |
 | `dogfood_branch` | local → `.iris.local.toml` | the branch your dogfood/ship loop resets; must differ from `default_branch` |
 | `ship_ci_timeout_seconds` | local → `.iris.local.toml` | how long `ship_feature` waits on CI (default 600, non-negative) |
+| `[secrets]` | local → `.iris.local.toml` | `[secrets.env]` maps env vars to secret descriptors for build/exec-restart/run_checks/run_build; `[secrets.op]` `bootstrap_source`/`bootstrap_target` is also exported into every project command and hook so `op` never prompts |
 | `git_auth_token_source` | local → `.iris.local.toml` | opt-in secret descriptor for HTTPS GitHub push/fetch, e.g. `op://claude/shell-env/GH_PUSH_TOKEN`; requires existing `[secrets.op]` bootstrap for op sources; never put the credential value here |
 
 Overlay rules when the same field appears in both files:
