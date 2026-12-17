@@ -32,13 +32,17 @@ func DogfoodDeploy(ctx context.Context, client *argus.Client, taskID string, opt
 
 // composeDogfood uses a temporary branch so failed composition cannot move the
 // dogfood tip. The caller holds the source lock until cleanup completes.
-func composeDogfood(ctx context.Context, repo, base, ref string) (string, func(), error) {
+func composeDogfood(ctx context.Context, repo, taskID, base, ref string) (string, func(), error) {
 	entry, err := currentBranch(ctx, repo)
 	if err != nil {
 		return "", nil, err
 	}
 	if entry == "" {
 		return "", nil, fmt.Errorf("compose requires an attached host branch")
+	}
+	signingEnv, err := hostCommitEnv(ctx, taskID, "compose merge", true)
+	if err != nil {
+		return "", nil, err
 	}
 	scratch := fmt.Sprintf("%s%d", composeScratchPrefix, time.Now().UnixNano())
 	if out, err := runDeploymentGit(ctx, repo, "checkout", "-b", scratch, base); err != nil {
@@ -52,7 +56,7 @@ func composeDogfood(ctx context.Context, repo, base, ref string) (string, func()
 		}
 		_, _ = runDeploymentGit(ctx, repo, "branch", "-D", scratch)
 	}
-	if out, err := runDeploymentGit(ctx, repo, "merge", "--no-ff", "--no-edit", ref); err != nil {
+	if out, err := runDeploymentGitWithEnv(ctx, signingEnv, repo, "merge", "--no-ff", "--no-edit", ref); err != nil {
 		abortOut, abortErr := runDeploymentGit(ctx, repo, "merge", "--abort")
 		cleanup()
 		if abortErr != nil {

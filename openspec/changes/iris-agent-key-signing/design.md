@@ -11,7 +11,8 @@ Iris runs host Git commands under launchd or from its CLI. Argus injects its age
 
 - Read the host Argus TOML at the commit step. Resolve the SSH key item's public field using the existing service-account resolver. Use an existing service-account token when one is exported. Resolve the field fresh so Iris can pick up key rotation without a restart.
 - Add signing entries to the Git child's environment. Preserve inherited config entries while giving the Argus entries precedence. Invoke the installed Argus helper by absolute path and let it discover and authenticate to the local signing service.
-- Keep the dogfood deployment compose merge outside agent signing. Post-ship replay uses cherry-pick and applies the same signing policy as the direct cherry-pick verb.
+- Resolve the signing environment before creating the compose scratch branch and pass it to the bounded deployment merge. Post-ship replay uses cherry-pick and applies the same signing policy as the direct cherry-pick verb.
+- Check Git's effective `tag.gpgSign` setting before resolving the signer for the explicit `git tag -a` invocation.
 
 ## Risks and trade-offs
 
