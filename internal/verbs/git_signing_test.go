@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -43,6 +44,129 @@ func writeSignerExecutable(t *testing.T, dir, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func configurePersonalSigner(t *testing.T, repo, bin string) {
+	t.Helper()
+	writeSignerExecutable(t, bin, "personal-signer", "#!/bin/sh\necho 'personal signer invoked' >&2\nexit 1\n")
+	g := gitRunner(t)
+	g(repo, "config", "gpg.format", "ssh")
+	g(repo, "config", "gpg.ssh.program", filepath.Join(bin, "personal-signer"))
+	g(repo, "config", "user.signingkey", "personal-key")
+	g(repo, "config", "commit.gpgsign", "true")
+}
+
+func TestDogfoodComposeAgentSigning(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure string
+	}{
+		{name: "uses agent signer"},
+		{name: "signer failure", failure: "signing service unavailable"},
+		{name: "key lookup failure", failure: "could not resolve the SSH public key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			src, _, _, feature, client := setupDogfoodRepo(t, "signed-compose", tomlDogfoodNone)
+			g := gitRunner(t)
+			entry := headSHA(t, src)
+			g(src, "branch", "dev", feature)
+			stateDir, err := SourceRepoStateDir(canonicalize(src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := sampleManifest()
+			if err := WriteManifest(stateDir, manifest); err != nil {
+				t.Fatal(err)
+			}
+			prior, err := ReadManifest(stateDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			bin := setupHostSigner(t)
+			configurePersonalSigner(t, src, bin)
+			switch tc.name {
+			case "signer failure":
+				writeSignerExecutable(t, bin, "argus", "#!/bin/sh\necho 'signing service unavailable' >&2\nexit 1\n")
+			case "key lookup failure":
+				writeSignerExecutable(t, bin, "op", "#!/bin/sh\nexit 1\n")
+			}
+			result, err := DogfoodDeploy(ctx, client, "task-sd", DogfoodDeployOpts{Ref: "main", Compose: true})
+			if tc.failure == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if object := g(src, "cat-file", "commit", result.NewSHA); !strings.Contains(object, "iris-test-agent-signature") {
+					t.Fatal("compose merge is missing the agent signature")
+				}
+			} else {
+				if err == nil || !strings.Contains(err.Error(), "compose") || !strings.Contains(err.Error(), tc.failure) {
+					t.Fatalf("expected compose error containing %q, got %v", tc.failure, err)
+				}
+				if got := revParse(t, src, "refs/heads/dev"); got != feature || headSHA(t, src) != entry || currentBranchOrFail(t, src) != "main" {
+					t.Fatal("signing failure changed the dogfood tip or host checkout")
+				}
+				after, err := ReadManifest(stateDir)
+				if err != nil || !reflect.DeepEqual(after, prior) {
+					t.Fatalf("signing failure changed the dogfood manifest: %v", err)
+				}
+			}
+			if got := g(src, "status", "--porcelain"); got != "" {
+				t.Fatalf("compose left a dirty tree: %s", got)
+			}
+			if got := g(src, "branch", "--list", composeScratchPrefix+"*"); got != "" {
+				t.Fatalf("compose left a scratch branch: %s", got)
+			}
+		})
+	}
+}
+
+func TestAnnotatedTagAgentSigning(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		setting string
+		broken  bool
+	}{
+		{name: "tag.gpgSign", setting: "tag.gpgSign"},
+		{name: "unsigned tag with broken signer", broken: true},
+		{name: "signed tag with broken signer", setting: "tag.gpgSign", broken: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src, wt, bare := setupRepoWithBareAndWorktree(t, "agent-sign-tag")
+			bin := setupHostSigner(t)
+			configurePersonalSigner(t, src, bin)
+			g := gitRunner(t)
+			if tc.setting != "" {
+				g(src, "config", tc.setting, "true")
+			}
+			if tc.broken {
+				writeSignerExecutable(t, bin, "argus", "#!/bin/sh\necho 'signing service unavailable' >&2\nexit 1\n")
+				if tc.setting == "" {
+					writeSignerExecutable(t, bin, "op", "#!/bin/sh\nexit 1\n")
+				}
+			}
+			const tag = "v1.0.0"
+			ref := "refs/tags/" + tag
+			_, err := Tag(context.Background(), TagInput{Client: stubArgus(t, src, wt), TaskID: "task-tag", Tag: tag})
+			if tc.broken && tc.setting != "" {
+				if err == nil || !strings.Contains(err.Error(), "signing service unavailable") {
+					t.Fatalf("expected Argus signing failure, got %v", err)
+				}
+				if remoteRef(t, src, ref) != "" || remoteRef(t, bare, ref) != "" {
+					t.Fatal("failed signing left a tag ref")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			object := g(bare, "cat-file", "tag", ref)
+			if signed := strings.Contains(object, "iris-test-agent-signature"); signed != (tc.setting != "") {
+				t.Fatalf("unexpected tag signing result: signed=%v", signed)
+			}
+		})
 	}
 }
 

@@ -219,7 +219,7 @@ func setDogfood(ctx context.Context, client *argus.Client, taskID string, opts S
 		if err != nil {
 			return nil, fmt.Errorf("read composition manifest: %w", err)
 		}
-		composed, cleanup, err := composeDogfood(ctx, target.SourceRepo, base, newSHA)
+		composed, cleanup, err := composeDogfood(ctx, target.SourceRepo, taskID, base, newSHA)
 		if err != nil {
 			return nil, err
 		}

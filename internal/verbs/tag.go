@@ -88,7 +88,20 @@ func Tag(ctx context.Context, in TagInput) (*TagResult, error) {
 		return nil, fmt.Errorf("tag %q already exists on origin at %s", in.Tag, remoteSHA)
 	}
 
-	if out, err := runGit(ctx, resolved.SourceRepo, "tag", "-a", in.Tag, "-m", message, sha); err != nil {
+	tagSigning, err := runGit(ctx, resolved.SourceRepo, "config", "--type=bool", "--default=false", "--get", "tag.gpgSign")
+	if err != nil {
+		return nil, fmt.Errorf("read Git tag signing policy: %w", err)
+	}
+	var signingEnv []string
+	signFlag := "--no-sign"
+	if strings.TrimSpace(tagSigning) == "true" {
+		signingEnv, err = argusSigningEnv(ctx, in.TaskID)
+		if err != nil {
+			return nil, fmt.Errorf("sign tag %s: %w: %w", in.Tag, errAgentSigning, err)
+		}
+		signFlag = "--sign"
+	}
+	if out, err := runGitWithEnv(ctx, signingEnv, resolved.SourceRepo, "tag", "-a", signFlag, in.Tag, "-m", message, sha); err != nil {
 		return nil, fmt.Errorf("tag -a %s: %w; log:\n%s", in.Tag, err, out)
 	}
 

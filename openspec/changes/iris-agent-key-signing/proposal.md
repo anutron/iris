@@ -5,7 +5,8 @@ Iris creates commits on the host outside an Argus agent session, where Git can f
 ## What Changes
 
 - Apply Argus SSH signing to Iris's local host commit steps when `git.agent_commit_signing` is `agent-key`.
-- Report signing failures at the commit step. Preserve the separate unsigned dogfood deployment compose merge policy.
+- Apply the same signing policy to dogfood compose merges and to annotated tags when Git requests tag signing.
+- Report signing failures at the Git step that creates the commit or tag.
 
 ## Capabilities
 
@@ -16,4 +17,4 @@ Iris creates commits on the host outside an Argus agent session, where Git can f
 
 ## Impact
 
-Applies to direct CLI and MCP use of `merge_to_master`, `complete_task`, `merge_to_branch`, `cherry_pick`, and `ship_feature` in `pr-auto` mode. Argus's signing service and `-Y` helper remain the signing interface.
+Applies to direct CLI and MCP use of `merge_to_master`, `complete_task`, `merge_to_branch`, `cherry_pick`, `ship_feature` in `pr-auto` mode, `dogfood_deploy` with composition enabled, and `tag` when tag signing is enabled in Git. Argus's signing service and `-Y` helper remain the signing interface.
