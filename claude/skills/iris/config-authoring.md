@@ -36,6 +36,7 @@ but emits a warning:
 | `[restart]` | shared → `.iris.toml` | **required**; how to bring the new binary into service |
 | `[pre_flight]` | shared → `.iris.toml` | optional gate run before build |
 | `[dogfood_ready]` | shared → `.iris.toml` | readiness ports and/or HTTP(S) URLs after restart; timeout_seconds default 120, interval_seconds default 1 |
+| `[dogfood.compose.regenerate]` | shared → `.iris.toml` | optional exact `paths` and shell `command` for generated-only compose conflicts |
 | `[verify]` | shared → `.iris.toml` | optional health check after a cross-reload |
 | `[post_merge]` | shared → `.iris.toml` | optional hook run after `merge_to_master` commits |
 | `[deploy]` | shared → `.iris.toml` | optional `pre`/`post`/`rollback` argv hooks around build+restart (backup, health check, auto-rollback) |
@@ -83,6 +84,10 @@ CGO_ENABLED = "0"
 
 `command` is **argv with no shell** — no pipes, globs, `&&`, or `$VAR`. If you need
 shell semantics, point `command` at a script (`["script/iris-build"]`).
+
+## Generated files in dogfood compose
+
+`[dogfood.compose.regenerate]` enables recovery when every conflict in `iris_dogfood_deploy(compose=true)` is in a listed generated file. Set `paths` to exact repository-relative files and `command` to the shell command that rebuilds them from the merged sources. The command runs at the repository root in a disposable worktree. It should write only the listed outputs and leave the Git index alone. See the [dogfood deploy configuration example](../../../README.md#irisdogfood_deploy).
 
 ## `[dogfood_ready]` — waiting for service readiness
 

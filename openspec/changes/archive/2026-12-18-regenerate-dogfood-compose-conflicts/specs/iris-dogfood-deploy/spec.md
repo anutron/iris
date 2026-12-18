@@ -1,0 +1,41 @@
+## MODIFIED Requirements
+
+### Requirement: One-step dogfood deployment
+
+Iris SHALL expose `iris_dogfood_deploy(task_id, ref, compose, force, lease_override, wait_seconds)` and `iris dogfood-deploy`. It SHALL resolve the target, require a configured dogfood branch and clean host tree, resolve ref to a commit, and deploy that commit on the dogfood branch. Direct deployment SHALL refuse dropping existing dogfood commits unless force is explicit. Composition SHALL merge the requested commit with `--no-ff` onto the current dogfood tip under the source lock, abort unresolved conflicts, and preserve the prior dogfood tip on abort. Composition SHALL preserve existing manifest base/layers and append the requested layer when a prior manifest exists. Without a prior manifest, the generated record SHALL describe the prior dogfood tip and added layer. The source lock SHALL span composition, ref movement, build, restart and readiness. The host SHALL remain on dogfood after deployment.
+
+#### Scenario: Deploy a composed ref
+
+- **WHEN** the lease holder deploys a reachable descendant ref
+- **THEN** build and restart execute with dogfood checked out, the host stays there, and the result includes the deployed SHA, readiness outcome and warnings
+
+#### Scenario: Preserve existing work by composition
+
+- **WHEN** compose is true and ref diverges from dogfood
+- **THEN** iris merges ref onto dogfood with --no-ff and deploys the resulting merge commit
+
+#### Scenario: Conflict aborts safely
+
+- **WHEN** composition conflicts without an opt-in or conflicts in a path outside the configured outputs
+- **THEN** Iris aborts the merge before running a generator, retains the prior dogfood tip and manifest, and skips build and restart
+
+## ADDED Requirements
+
+### Requirement: Opt-in generated conflict resolution
+
+Shared configuration SHALL accept an optional `[dogfood.compose.regenerate]` table containing a nonempty list of unique, exact repository-relative generated file paths and a nonblank shell command. Iris SHALL attempt regeneration only after a compose merge fails with conflicts exclusively in those paths. Iris SHALL seed the conflicted outputs from the merge sides and run the configured command from the root of the composed tree. Iris SHALL require a successful command, generated files without conflict markers, and no unexpected changes outside the configured paths before committing the merge. A failed attempt SHALL discard the temporary composition before moving the live branch, writing its manifest, or building or restarting. When a command runs, the deploy result SHALL expose the command and its exit status, including on error.
+
+#### Scenario: Regenerate generated-only conflicts
+
+- **WHEN** every conflict is in a configured output and the command regenerates the outputs from the merged source inputs
+- **THEN** Iris commits and deploys the merge with the regenerated files and reports the command and exit status zero
+
+#### Scenario: Command fails
+
+- **WHEN** an eligible command exits nonzero after writing partial output
+- **THEN** Iris reports the command and exit status, discards the partial composition, and preserves the current dogfood tip and manifest
+
+#### Scenario: Generator leaves an invalid tree
+
+- **WHEN** a successful command leaves conflict markers or modifies files outside its configured outputs
+- **THEN** Iris discards the composition and preserves the current dogfood tip and manifest

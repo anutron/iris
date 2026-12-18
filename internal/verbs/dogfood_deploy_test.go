@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -369,5 +370,124 @@ func TestDogfoodDeploy_ComposesAndAbortsConflict(t *testing.T) {
 	}
 	if err := checkCleanTree(context.Background(), src); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDogfoodDeploy_RegeneratesComposeConflicts(t *testing.T) {
+	const generate = `cat inputs/dogfood inputs/incoming > generated.txt`
+	for _, tc := range []struct {
+		name, command, wantError string
+		mixed                    bool
+		exitCode                 int
+	}{
+		{name: "generated only", command: generate},
+		{name: "mixed conflicts", command: generate, mixed: true, wantError: "merge aborted"},
+		{name: "command failed", command: generate + "; exit 9", exitCode: 9, wantError: "exit status 9"},
+		{name: "conflict markers", command: `printf '%s\n' '<<<<<<< HEAD' '=======' '>>>>>>> incoming' > generated.txt`, wantError: "conflict marker"},
+		{name: "changed source", command: generate + "; echo unwanted > inputs/dogfood", wantError: "inputs/dogfood"},
+		{name: "staged source", command: generate + "; echo unwanted > inputs/dogfood; git add inputs/dogfood", wantError: "index"},
+		{name: "ignored output", command: generate + "; touch unexpected.log", wantError: "unexpected.log"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "generator-started")
+			t.Setenv("IRIS_TEST_REGEN_MARKER", marker)
+			command := `touch "$IRIS_TEST_REGEN_MARKER" && ` + tc.command
+			src, wt, _, _, client := setupDogfoodRepoFiles(t, "deploy-regen", map[string]string{
+				".iris.toml":    tomlDogfoodNone + fmt.Sprintf("\n[dogfood.compose.regenerate]\npaths = [\"generated.txt\"]\ncommand = %q\n", command),
+				".gitignore":    "*.log\n",
+				"generated.txt": "base\n",
+				"source.txt":    "base\n",
+				"inputs/base":   "base\n",
+			})
+			g := gitRunner(t)
+			g(src, "checkout", "-b", "dev")
+			for _, side := range []struct{ dir, name string }{{src, "dogfood"}, {wt, "incoming"}} {
+				files := []string{"generated.txt", "inputs/" + side.name}
+				if tc.mixed {
+					files = append(files, "source.txt")
+				}
+				for _, path := range files {
+					if err := os.WriteFile(filepath.Join(side.dir, path), []byte(side.name+"\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					g(side.dir, "add", "--", path)
+				}
+				g(side.dir, "commit", "-m", side.name)
+			}
+			before := headSHA(t, src)
+			worktrees := g(src, "worktree", "list", "--porcelain")
+			stateDir, err := SourceRepoStateDir(canonicalize(src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := WriteManifest(stateDir, sampleManifest()); err != nil {
+				t.Fatal(err)
+			}
+			prior, err := ReadManifest(stateDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			incoming := headSHA(t, wt)
+			result, err := DogfoodDeploy(context.Background(), client, "task-sd", DogfoodDeployOpts{Ref: incoming, Compose: true})
+			if tc.wantError == "" {
+				if err != nil || result == nil || !result.Set || result.Reload == nil {
+					t.Fatalf("result=%+v err=%v", result, err)
+				}
+				if parents := strings.TrimSpace(g(src, "show", "-s", "--format=%P", "HEAD")); parents != before+" "+incoming {
+					t.Fatalf("unexpected merge parents: %q", parents)
+				}
+				if content := g(src, "show", "HEAD:generated.txt"); content != "dogfood\nincoming\n" {
+					t.Fatalf("generated content = %q", content)
+				}
+			} else {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("expected %q, result=%+v err=%v", tc.wantError, result, err)
+				}
+				if result != nil && (result.Set || result.Reload != nil) {
+					t.Fatalf("failed composition attempted deploy: %+v", result)
+				}
+				if headSHA(t, src) != before || revParse(t, src, "refs/heads/dev") != before {
+					t.Fatal("failed composition changed the dogfood tip")
+				}
+				if got := g(src, "worktree", "list", "--porcelain"); got != worktrees {
+					t.Fatalf("failed composition leaked a worktree: %s", got)
+				}
+				manifest, err := ReadManifest(stateDir)
+				if err != nil || !reflect.DeepEqual(manifest, prior) {
+					t.Fatalf("failed composition changed manifest: %+v (%v)", manifest, err)
+				}
+			}
+			if currentBranchOrFail(t, src) != "dev" || g(src, "status", "--porcelain", "--ignored") != "" {
+				t.Fatal("composition left the dogfood checkout dirty or switched branches")
+			}
+
+			_, markerErr := os.Stat(marker)
+			if tc.mixed {
+				if !os.IsNotExist(markerErr) || result != nil {
+					t.Fatalf("mixed conflict ran generator: result=%+v marker err=%v", result, markerErr)
+				}
+				return
+			}
+			if markerErr != nil {
+				t.Fatal(markerErr)
+			}
+			var payload struct {
+				Regeneration *struct {
+					Command  string `json:"command"`
+					ExitCode *int   `json:"exit_code"`
+				} `json:"regeneration"`
+			}
+			raw, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
+			report := payload.Regeneration
+			if report == nil || report.Command != command || report.ExitCode == nil || *report.ExitCode != tc.exitCode {
+				t.Fatalf("missing or incorrect regeneration report: %s", raw)
+			}
+		})
 	}
 }

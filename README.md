@@ -210,6 +210,7 @@ Optional:
 
 - `default_branch = "main"` — overrides `git symbolic-ref refs/remotes/origin/HEAD`.
 - `dogfood_branch = "dev"` — opts the developer into `iris:set_dogfood` / `iris:ship_feature`. Unset = both verbs refuse. Must be a valid git branch name and must differ from `default_branch` (the origin-first model keeps the default branch read-only, so the dogfood branch needs a distinct ref to reset). **Lives in `.iris.local.toml`, not `.iris.toml`** — see "Local vs shared config" below.
+- `[dogfood.compose.regenerate]` — optional generated file paths and shell command for [recovering dogfood compose conflicts](#irisdogfood_deploy).
 - `ship_ci_timeout_seconds = 600` — how long `iris:ship_feature`'s `pr-auto` mode waits for the PR's CI checks before giving up. Defaults to 600; must be non-negative. **Lives in `.iris.local.toml`.**
 - `git_transfer_timeout_seconds = 300` — how long `iris:push`/`iris:fetch` let a single `git push`/`git fetch` run under iris's own deadline before giving up, independent of the caller's request timeout. Defaults to 300; must be non-negative.
 - `[build] timeout_seconds`, `working_directory`, `env` — knobs for the build step.
@@ -299,6 +300,7 @@ Field taxonomy:
 | `[verify]` | `.iris.toml` | Project-wide post-restart check. |
 | `[post_merge]` | `.iris.toml` | Project-wide post-merge hook. |
 | `[deploy]` | `.iris.toml` | Project-wide backup/verify/rollback hooks around build+restart. |
+| `[dogfood.compose.regenerate]` | `.iris.toml` | The project defines its generated outputs and how to rebuild them. |
 | `git_transfer_timeout_seconds` | `.iris.toml` | A property of the repo/remote (size, network characteristics), not the developer — same for every developer and agent pushing/fetching. |
 | `dogfood_branch` | `.iris.local.toml` | Each developer composes onto their own branch (or opts out entirely). |
 | `ship_ci_timeout_seconds` | `.iris.local.toml` | Personal patience threshold for `ship_feature --via pr-auto`. |
@@ -347,15 +349,27 @@ The opt-in dogfood and ship verbs cover the recurring "run a composed dev build 
 
 The dogfood workflow keeps its mutable branch distinct from the default branch (`dogfood_branch != default_branch`). Use `iris_fetch` to refresh tracking refs. Use `iris_push_ref` when a release calls for an explicit update to a remote branch, including the default branch.
 
-Use `iris_dogfood_deploy` for everyday deployments. Agents resolve merge conflicts; Iris can perform a simple `--no-ff` composition onto the existing dogfood tip.
+Use `iris_dogfood_deploy` for everyday deployments. Iris can merge with `--no-ff` onto the existing dogfood tip and recover conflicts in configured generated files.
 
 ### `iris:dogfood_deploy`
 
 Claim the dogfood lease, then call `iris_dogfood_deploy(task_id, ref, compose=true)` to merge a reachable ref or commit onto the current dogfood tip and deploy it. For example, fetch first and deploy `ref="origin/main", compose=true` to add upstream changes while preserving unmerged work. Omit `compose` for an already composed descendant ref; `force=true` explicitly permits dropping commits. `lease_override=true` overrides only lease ownership and warns/notifies the holder.
 
-The source lock spans composition, branch movement, build, restart and readiness. Conflicts are aborted on a scratch branch without moving dogfood. The host remains on dogfood throughout build, restart and verification, and stays there afterward. Never perform a manual checkout-main → reload → checkout-dogfood sequence: a restart on main can build or serve the wrong assets. `iris_set_dogfood` also now leaves dogfood selected, and `iris_reload` accepts a dogfood checkout, checks its lease, and skips the default-branch pull with a warning. Projects without dogfood retain their default-branch reload behavior.
+The source lock spans composition, branch movement, build, restart and readiness. Unresolved conflicts abort before moving dogfood. The host remains on dogfood throughout build, restart and verification, and stays there afterward. Never perform a manual checkout-main → reload → checkout-dogfood sequence: a restart on main can build or serve the wrong assets. `iris_set_dogfood` also now leaves dogfood selected, and `iris_reload` accepts a dogfood checkout, checks its lease, and skips the default-branch pull with a warning. Projects without dogfood retain their default-branch reload behavior.
 
 CLI: `iris dogfood-deploy --task <id> --ref origin/main --compose`. CLI operations remain synchronous and self-reload through the CLI is refused.
+
+To recover conflicts in generated outputs, add this table to the shared `.iris.toml`. The exact paths and command below are for Sketch.
+
+```toml
+[dogfood.compose.regenerate]
+paths = ["cli/guide_content_gen.go", "guides/skills.generated.json"]
+command = "cd cli && go generate guide_content.go"
+```
+
+With `compose=true`, Iris reads the opt-in from the host checkout before merging. If every conflict is in a listed path, Iris seeds those files from the merge sides and runs the command with `/bin/sh` at the root of a disposable worktree, with a five-minute deadline. List exact repository-relative file paths. The command must write only those outputs and leave the Git index alone. Iris checks the outputs for conflict markers, stages them, and commits the merge. Other conflicts, command failures, or unexpected changes abort before the dogfood branch or manifest is updated.
+
+After a command attempt, deploy results include `regeneration.command` and `regeneration.exit_code` when the process returns an exit code. A zero exit code describes the command. Iris can still reject the generated files during verification.
 
 Declare service readiness in the shared `.iris.toml`:
 
