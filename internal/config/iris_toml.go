@@ -81,6 +81,7 @@ type IrisToml struct {
 	Secrets                   SecretsBlock       `toml:"secrets"                 json:"secrets,omitempty"                kind:"local"`
 	DogfoodLease              *DogfoodLeaseBlock `toml:"dogfood_lease"     json:"dogfood_lease,omitempty"          kind:"local"`
 	DogfoodReady              *DogfoodReadyBlock `toml:"dogfood_ready" json:"dogfood_ready,omitempty" kind:"shared"`
+	Dogfood                   *DogfoodBlock      `toml:"dogfood" json:"dogfood,omitempty" kind:"shared"`
 	Deploy                    *DeployBlock       `toml:"deploy"                  json:"deploy,omitempty"                kind:"shared"`
 }
 
@@ -400,6 +401,7 @@ func (c *IrisToml) Validate(isSelf bool) []ValidationError {
 	errs = append(errs, c.validateGitTransfer()...)
 	errs = append(errs, c.DogfoodLease.validate()...)
 	errs = append(errs, c.DogfoodReady.validate()...)
+	errs = append(errs, c.ComposeRegeneration().Validate()...)
 	if !ValidGitAuthTokenSource(c.GitAuthTokenSource) {
 		errs = append(errs, ValidationError{Field: "git_auth_token_source", Message: "expected a secret source descriptor", Hint: "use op://vault/item/field, env://NAME or keychain://service/account; empty disables token auth"})
 	}

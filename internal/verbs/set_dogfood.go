@@ -48,17 +48,18 @@ type SetDogfoodOpts struct {
 	InternalCaller bool
 }
 
-// SetDogfoodResult is the structured success payload, mirrored to MCP/CLI as
+// SetDogfoodResult is the structured deployment payload, mirrored to MCP/CLI as
 // pretty-printed JSON.
 type SetDogfoodResult struct {
-	DogfoodLease  *DogfoodLeaseView `json:"dogfood_lease,omitempty"`
-	Set           bool              `json:"set"`
-	DogfoodBranch string            `json:"dogfood_branch"`
-	PreviousSHA   string            `json:"previous_sha"`
-	NewSHA        string            `json:"new_sha"`
-	Reload        *ReloadResult     `json:"reload,omitempty"`
-	Warnings      []string          `json:"warnings"`
-	Message       string            `json:"message"`
+	DogfoodLease  *DogfoodLeaseView    `json:"dogfood_lease,omitempty"`
+	Set           bool                 `json:"set"`
+	DogfoodBranch string               `json:"dogfood_branch"`
+	PreviousSHA   string               `json:"previous_sha"`
+	NewSHA        string               `json:"new_sha"`
+	Reload        *ReloadResult        `json:"reload,omitempty"`
+	Warnings      []string             `json:"warnings"`
+	Message       string               `json:"message"`
+	Regeneration  *DogfoodRegeneration `json:"regeneration,omitempty"`
 }
 
 // SetDogfood atomically hard-resets the configured dogfood branch to opts.Sha,
@@ -87,7 +88,7 @@ func SetDogfood(ctx context.Context, client *argus.Client, taskID string, opts S
 	return result, err
 }
 
-func setDogfood(ctx context.Context, client *argus.Client, taskID string, opts SetDogfoodOpts) (*SetDogfoodResult, error) {
+func setDogfood(ctx context.Context, client *argus.Client, taskID string, opts SetDogfoodOpts) (result *SetDogfoodResult, _ error) {
 	if opts.Sha == "" {
 		return nil, fmt.Errorf("sha is required")
 	}
@@ -207,6 +208,21 @@ func setDogfood(ctx context.Context, client *argus.Client, taskID string, opts S
 	}
 
 	if opts.compose {
+		// Read the current host opt-in after waiting for any preceding deploy.
+		// The proposed incoming tree cannot enable its own regeneration command.
+		composeOverlay, err := config.LoadOverlay(target.SourceRepo, isSelf)
+		if err != nil {
+			return nil, err
+		}
+		regenConfig := composeOverlay.Doc.ComposeRegeneration()
+		if errs := regenConfig.Validate(); len(errs) > 0 {
+			return nil, errs[0]
+		}
+		for _, err := range composeOverlay.ValidationErrors {
+			if strings.HasPrefix(err.Field, "dogfood.compose.") {
+				return nil, err
+			}
+		}
 		base := previousSHA
 		if base == "" {
 			base, err = runDeploymentGit(ctx, target.SourceRepo, "rev-parse", "HEAD")
@@ -219,7 +235,15 @@ func setDogfood(ctx context.Context, client *argus.Client, taskID string, opts S
 		if err != nil {
 			return nil, fmt.Errorf("read composition manifest: %w", err)
 		}
-		composed, cleanup, err := composeDogfood(ctx, target.SourceRepo, taskID, base, newSHA)
+		composed, cleanup, regeneration, err := composeDogfood(ctx, target.SourceRepo, taskID, base, newSHA, regenConfig)
+		if regeneration != nil {
+			defer func() {
+				if result == nil {
+					result = &SetDogfoodResult{DogfoodBranch: dogfoodBranch, PreviousSHA: previousSHA}
+				}
+				result.Regeneration = regeneration
+			}()
+		}
 		if err != nil {
 			return nil, err
 		}

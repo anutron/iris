@@ -422,7 +422,7 @@ func toolDefinitions() []mcp.ToolDefinition {
 				"properties": map[string]any{
 					"task_id":        map[string]any{"type": "string", "description": "Argus task ID; omit for self-target (requires lease_override)."},
 					"ref":            map[string]any{"type": "string", "description": "Reachable local ref or commit to deploy. Fetch remote refs first with iris_fetch."},
-					"compose":        map[string]any{"type": "boolean", "description": "Merge ref --no-ff onto the current dogfood tip before deploying (default false). Conflicts abort without moving dogfood."},
+					"compose":        map[string]any{"type": "boolean", "description": "Merge ref --no-ff onto the current dogfood tip before deploying (default false). Repos can opt in to recovery of generated-only conflicts through [dogfood.compose.regenerate]. Results report the regeneration command and exit code when available. Unresolved conflicts abort without moving dogfood."},
 					"force":          map[string]any{"type": "boolean", "description": "Allow a direct deployment to drop existing dogfood commits, with a warning."},
 					"lease_override": map[string]any{"type": "boolean", "description": "Deploy without holding the lease, with warning and holder notification."},
 					"wait_seconds":   map[string]any{"type": "integer", "description": "Wait 0–25 seconds (default 20), then return a pollable run_id."},
